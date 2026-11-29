@@ -1,1314 +1,1060 @@
 --[[
-  SAUCER-X v7 — Летающая тарелка Рика (Delta / Roblox)
-
-  ЧТО НОВОГО В v7:
-  - КУПОЛ ТЕПЕРЬ ТВЁРДЫЙ: стекло собрано из настоящих панелей (CanCollide = true).
-    Купол внутри пустой, сквозь стекло пройти нельзя, только через открытую дверь.
-    Камера и нажатия при этом проходят сквозь стекло (камера не упирается, на кресла можно нажать).
-  - ПАССАЖИРСКОЕ КРЕСЛО: справа (где нет руля) ты просто сидишь, лететь нельзя.
-    Лететь можно только с левого (пилотского) кресла со штурвалом.
-  - ДВЕРИ (левая и правая отдельно), КАПОТ и БАГАЖНИК: открываются тапом прямо на них,
-    ещё один тап закрывает. Кнопок открыть/закрыть нет.
-  - Двери опускаются трапом до земли, заходишь пешком.
-
-  УПРАВЛЕНИЕ
-    Тап по двери / капоту / багажнику ... открыть / закрыть
-    Тап по креслу ....................... сесть (слева пилот, справа пассажир)
-    Тап по фаре ......................... свет вкл / выкл
-    Джойстик / WASD ..................... лететь (вперёд = туда, куда смотрит камера)
-    Прыжок / Space ...................... вверх     Ctrl / Q ... вниз     Shift ... ускорение
-    L свет | V вид из кабины | B колёса | G сесть / выйти
-
-  СТОЛКНОВЕНИЯ (v7.1)
-    Тарелка больше не пролетает сквозь стены и препятствия: она упирается, скользит вдоль стены
-    и отскакивает, камера трясётся. Пологие склоны проезжает, высокие ступени и стены — преграда.
-    В коде есть CRASH_DAMAGE: поставь число (например 30), и сильный удар будет ранить персонажа.
-  Синее свечение (пламя, голубой свет и неон) убрано.
+  SAUCER-X v7 · Delta
+  Тарелка + автопилот + порталы в космос (стиль Рика)
+  Управление: джойстик/WASD, ▲▼ или Space/Ctrl, Shift - турбо, RightCtrl - скрыть меню
 ]]
 
-local Players    = game:GetService("Players")
+local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local UIS        = game:GetService("UserInputService")
-local Workspace  = game:GetService("Workspace")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
 
 local env = (getgenv and getgenv()) or _G
-if env.__SaucerX then pcall(env.__SaucerX) end
+if env.SAUCERX_CLEANUP then pcall(env.SAUCERX_CLEANUP) end
 
 local lp = Players.LocalPlayer
+local function CAM() return workspace.CurrentCamera end
+local conns = {}
+local function bind(sig, fn) local c = sig:Connect(fn); conns[#conns + 1] = c; return c end
 
----------------------------------------------------------------------
--- Состояние
----------------------------------------------------------------------
-local connections = {}
-local function connect(sig, fn)
-	local c = sig:Connect(fn)
-	connections[#connections + 1] = c
-	return c
-end
-
-local ship, root
-local gui, statusLabel, hudLabel, exitBtn
-local ui = {}
-local lastMsg = "Нажми 🛸 чтобы создать тарелку"
-
-local GROUPS = { "doorL", "doorR", "hood", "trunk", "gear" }
-local anim = { steer = {} }
-local alpha, gen = {}, {}
-for _, g in ipairs(GROUPS) do anim[g] = {}; alpha[g] = 0; gen[g] = 0 end
-
-local state = {
-	doorL = false, doorR = false, hood = false, trunk = false,
-	gear = false,      -- true = колёса убраны
-	lights = true, seated = false, pilot = false, fp = false,
-	fire = false, gearAuto = true,
+---------------------------------------------------------------- ДАННЫЕ
+local UNIVERSES = {
+  { name = "C-137", worlds = {
+    { name = "Туманность Блип", pal = {"#39ff6a","#2fd0ff","#b6ff5a","#7a5cff"}, planets = 6, nebulas = 5, belt = true, rings = 0.4, sun = "#fff1a8" },
+    { name = "Пустота Шумбли", pal = {"#ff7a3a","#ffd23a","#ff4a6a","#8a5cff"}, planets = 7, nebulas = 4, rings = 0.3, sun = "#ffb347" },
+    { name = "Пояс Глиблов", pal = {"#7affc8","#3affd9","#2a8cff","#e6ffff"}, planets = 5, nebulas = 6, belt = true, rings = 0.5 },
+  }},
+  { name = "Неон-Альфа", worlds = {
+    { name = "Кибер-кольца", pal = {"#ff2fd6","#2ff0ff","#9d4dff"}, planets = 6, nebulas = 6, rings = 0.85 },
+    { name = "Розовый квазар", pal = {"#ff5fa2","#ffd1ec","#ff2f6e","#b05cff"}, planets = 4, nebulas = 7, sun = "#ffd1ec" },
+    { name = "Лазерный рой", pal = {"#2fff7a","#ff2f2f","#2f6bff","#ffee2f"}, planets = 8, nebulas = 3, belt = true, rings = 0.3 },
+  }},
+  { name = "Кристалия", worlds = {
+    { name = "Ледяные осколки", pal = {"#bfeaff","#7fd0ff","#ffffff","#4aa8ff"}, planets = 7, nebulas = 4, belt = true, rings = 0.6 },
+    { name = "Аметистовый дрейф", pal = {"#b36bff","#7a3cff","#e0b3ff","#ff6bd6"}, planets = 6, nebulas = 6, rings = 0.5 },
+    { name = "Изумрудные луны", pal = {"#2fff9a","#00c46a","#b8ffd9","#2ad4ff"}, planets = 8, nebulas = 4, rings = 0.35, sun = "#c8ffe0" },
+  }},
+  { name = "Горизонт", worlds = {
+    { name = "Чёрная дыра", pal = {"#ff8a2f","#ffd08a","#6a3cff"}, planets = 3, nebulas = 5, bh = true, rings = 0.3 },
+    { name = "Кладбище звёзд", pal = {"#8892a6","#c5cde0","#ff5a5a"}, planets = 9, nebulas = 3, belt = true, rings = 0.2 },
+    { name = "Квазар-ферма", pal = {"#2fe7ff","#ffffff","#2f7bff"}, planets = 4, nebulas = 6, bh = true, sun = "#bff6ff", rings = 0.4 },
+  }},
+  { name = "Хаос", worlds = {
+    { name = "Случайный хаос", random = true },
+    { name = "Безумие Морти", random = true },
+  }},
 }
 
-local speed = 70
-local pos, yaw, pitch, roll, vel = Vector3.zero, 0, 0, 0, Vector3.zero
-local yawRate = 0
-local lastCF = CFrame.new()
-local seatSide = -1          -- -1 = левое (пилот), 1 = правое (пассажир)
-local saved = nil
-local jumpT = 0
+local MODES = {
+  { "cruise", "Круиз" }, { "orbit", "Орбита" }, { "wander", "Блуждать" },
+  { "portal", "К порталу" }, { "point", "К точке" },
+}
+local MODE_NAME = {} for _, m in ipairs(MODES) do MODE_NAME[m[1]] = m[2] end
 
-local clickActs, passThrough, hints = {}, {}, {}
-local lightList, lensList, flames = {}, {}, {}
-local flamePower, lastFlame = 0, -1
-local shake, shakeOn = 0, false      -- тряска камеры после удара
-local excl, exclTimer = {}, 0        -- что игнорировать при столкновениях (тарелка и персонажи)
-local wheelSpin, lastSpin = 0, 0
-local steerAng, lastSteer = 0, 0
-local curAlt = 0
-local hudTimer = 0
-local camYaw = 0
-local doorOpen = 2.1
+local COLORS = {
+  Color3.fromRGB(57, 255, 106), Color3.fromRGB(47, 208, 255), Color3.fromRGB(255, 47, 214),
+  Color3.fromRGB(255, 160, 40), Color3.fromRGB(255, 70, 70), Color3.fromRGB(180, 120, 255),
+}
 
-local exitShip, enterShip, refreshUI, setLights, destroyShip, setFirstPerson, setGroup
+local S = {
+  fly = false, speed = 90, turbo = false, light = true, accent = COLORS[1],
+  auto = false, mode = "cruise", orbitR = 80, waypoint = nil, orbitCenter = nil,
+  uni = 1, wor = 1,
+}
 
-local REST_DOWN = 2.05       -- высота центра над землёй, когда колёса выпущены
-local REST_UP   = 1.1        -- когда колёса убраны
-local SEAT_X    = 1.9
-local SEAT_TOP  = 1.4
-local SIT_OFF   = 1.3
+local UI = {}
+local function notify(m) if UI.status then UI.status.Text = tostring(m) end end
 
+---------------------------------------------------------------- УТИЛИТЫ
+local function new(class, props, parent)
+  local o = Instance.new(class)
+  for k, v in pairs(props or {}) do o[k] = v end
+  if parent then o.Parent = parent end
+  return o
+end
+local function hex(s)
+  s = (s:gsub("#", ""))
+  return Color3.fromRGB(tonumber(s:sub(1, 2), 16), tonumber(s:sub(3, 4), 16), tonumber(s:sub(5, 6), 16))
+end
+local function col(x) if typeof(x) == "string" then return hex(x) end return x end
+local function root() local c = lp.Character return c and c:FindFirstChild("HumanoidRootPart") end
+local function hum() local c = lp.Character return c and c:FindFirstChildOfClass("Humanoid") end
+local function lerpAngle(a, b, k)
+  local d = (b - a + math.pi) % (2 * math.pi) - math.pi
+  return a + d * math.clamp(k, 0, 1)
+end
+
+---------------------------------------------------------------- ТАРЕЛКА
+local saucer, ringWeld, saucerLight
+local accentParts = {}
+local vel = Vector3.zero
+local heading = 0
+local pushUntil, pushDir = 0, Vector3.zero
+local PUSH_T, PUSH_SPEED = 1.8, 120
+local btnUp, btnDown, keyUp, keyDown, keyBoost = false, false, false, false, false
+local savedZoom
+
+local function mkPart(props)
+  local p = Instance.new("Part")
+  p.Anchored = false; p.CanCollide = false; p.CanQuery = false; p.CanTouch = false
+  p.Massless = true; p.CastShadow = false
+  p.TopSurface = Enum.SurfaceType.Smooth; p.BottomSurface = Enum.SurfaceType.Smooth
+  for k, v in pairs(props) do p[k] = v end
+  return p
+end
+
+local function destroySaucer()
+  if saucer then saucer:Destroy() end
+  saucer, ringWeld, saucerLight = nil, nil, nil
+  accentParts = {}
+end
+
+local function buildSaucer()
+  local r = root(); if not r then return end
+  destroySaucer()
+  local m = Instance.new("Model"); m.Name = "SX_Saucer"
+  local base = r.CFrame
+  local flat = CFrame.Angles(0, 0, math.rad(90))
+  local list = {}
+  local function add(p) p.Parent = m; list[#list + 1] = p; return p end
+
+  add(mkPart{ Shape = Enum.PartType.Cylinder, Size = Vector3.new(1.4, 16, 16), Material = Enum.Material.Metal,
+    Color = Color3.fromRGB(195, 205, 220), CFrame = base * CFrame.new(0, -3.3, 0) * flat })
+  add(mkPart{ Shape = Enum.PartType.Cylinder, Size = Vector3.new(1.2, 9, 9), Material = Enum.Material.Metal,
+    Color = Color3.fromRGB(70, 78, 92), CFrame = base * CFrame.new(0, -4.1, 0) * flat })
+  local belly = list[#list]
+  local rim = add(mkPart{ Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.35, 16.6, 16.6), Material = Enum.Material.Neon,
+    Color = S.accent, CFrame = base * CFrame.new(0, -3.3, 0) * flat })
+  accentParts[#accentParts + 1] = rim
+  add(mkPart{ Shape = Enum.PartType.Ball, Size = Vector3.new(9, 9, 9), Material = Enum.Material.Glass,
+    Color = Color3.fromRGB(170, 230, 255), Transparency = 0.55, Reflectance = 0.1, CFrame = base * CFrame.new(0, 0.9, 0) })
+
+  local holder = add(mkPart{ Size = Vector3.new(0.2, 0.2, 0.2), Transparency = 1, CFrame = base * CFrame.new(0, -2.6, 0) })
+  local lightsList = {}
+  for i = 1, 10 do
+    local a = (i / 10) * math.pi * 2
+    local lp2 = add(mkPart{ Shape = Enum.PartType.Ball, Size = Vector3.new(0.9, 0.9, 0.9), Material = Enum.Material.Neon,
+      Color = S.accent, CFrame = base * CFrame.new(0, -2.6, 0) * CFrame.Angles(0, a, 0) * CFrame.new(0, 0, 7.3) })
+    accentParts[#accentParts + 1] = lp2
+    lightsList[#lightsList + 1] = lp2
+  end
+  saucerLight = new("PointLight", { Color = S.accent, Range = 30, Brightness = 2, Enabled = S.light }, belly)
+  m.Parent = workspace
+  saucer = m
+
+  for _, p in ipairs(list) do
+    if p == holder then
+      local w = new("Weld", { Part0 = r, Part1 = holder, C0 = CFrame.new(0, -2.6, 0), C1 = CFrame.new() }, holder)
+      ringWeld = w
+    elseif table.find(lightsList, p) then
+      new("WeldConstraint", { Part0 = holder, Part1 = p }, p)
+    else
+      new("WeldConstraint", { Part0 = r, Part1 = p }, p)
+    end
+  end
+end
+
+local function setAccent(c)
+  S.accent = c
+  for _, p in ipairs(accentParts) do if p.Parent then p.Color = c end end
+  if saucerLight then saucerLight.Color = c end
+end
+
+local setAuto
+
+local function setFly(on)
+  if on == S.fly then return end
+  local r, h = root(), hum()
+  if on then
+    if not r then notify("Нет персонажа"); if UI.fly then UI.fly.set(false) end return end
+    S.fly = true
+    buildSaucer()
+    vel = Vector3.zero
+    local lv = r.CFrame.LookVector
+    heading = math.atan2(-lv.X, -lv.Z)
+    if h then h.PlatformStand = true end
+    savedZoom = lp.CameraMaxZoomDistance
+    lp.CameraMaxZoomDistance = math.max(savedZoom, 150)
+    notify("Тарелка включена")
+  else
+    S.fly = false
+    if S.auto then setAuto(false) end
+    destroySaucer()
+    if h then h.PlatformStand = false end
+    if r then
+      r.AssemblyLinearVelocity = Vector3.zero
+      r.CFrame = CFrame.new(r.Position) * CFrame.Angles(0, heading, 0)
+    end
+    if savedZoom then lp.CameraMaxZoomDistance = savedZoom end
+    notify("Тарелка выключена")
+  end
+  if UI.fly then UI.fly.set(on) end
+end
+
+---------------------------------------------------------------- ОСВЕЩЕНИЕ КОСМОСА
+local lightSaved, stash, fx = nil, {}, {}
+local LIGHT_KEYS = { "Ambient", "OutdoorAmbient", "Brightness", "ClockTime", "FogColor", "FogStart", "FogEnd", "ExposureCompensation" }
+
+local function clearFx()
+  for _, o in ipairs(fx) do pcall(function() o:Destroy() end) end
+  fx = {}
+end
+
+local function applyLighting(w)
+  if not lightSaved then
+    lightSaved = {}
+    for _, k in ipairs(LIGHT_KEYS) do pcall(function() lightSaved[k] = Lighting[k] end) end
+    for _, ch in ipairs(Lighting:GetChildren()) do
+      if ch:IsA("Sky") or ch:IsA("Atmosphere") then stash[#stash + 1] = ch; ch.Parent = nil end
+    end
+  end
+  clearFx()
+  local c1 = col(w.pal[1])
+  pcall(function()
+    Lighting.Ambient = c1:Lerp(Color3.new(0, 0, 0), 0.5)
+    Lighting.OutdoorAmbient = c1:Lerp(Color3.new(1, 1, 1), 0.2):Lerp(Color3.new(0, 0, 0), 0.4)
+    Lighting.Brightness = 2
+    Lighting.ClockTime = 0
+    Lighting.FogStart = 1e6; Lighting.FogEnd = 1e6 + 10
+    Lighting.ExposureCompensation = 0.25
+  end)
+  local sky = new("Sky", { StarCount = 4500, CelestialBodiesShown = false,
+    SkyboxBk = "", SkyboxDn = "", SkyboxFt = "", SkyboxLf = "", SkyboxRt = "", SkyboxUp = "" }, Lighting)
+  local bloom = new("BloomEffect", { Intensity = 0.9, Size = 28, Threshold = 0.95 }, Lighting)
+  local cc = new("ColorCorrectionEffect", { TintColor = c1:Lerp(Color3.new(1, 1, 1), 0.85), Saturation = 0.15, Contrast = 0.05 }, Lighting)
+  fx = { sky, bloom, cc }
+end
+
+local function restoreLighting()
+  clearFx()
+  if lightSaved then
+    for k, v in pairs(lightSaved) do pcall(function() Lighting[k] = v end) end
+    for _, o in ipairs(stash) do pcall(function() o.Parent = Lighting end) end
+  end
+  lightSaved, stash = nil, {}
+end
+
+---------------------------------------------------------------- ГЕНЕРАТОР КАРТ
+local MATS = { Enum.Material.Slate, Enum.Material.Granite, Enum.Material.Marble, Enum.Material.Sand,
+  Enum.Material.Ice, Enum.Material.Basalt, Enum.Material.Salt, Enum.Material.Concrete }
+
+local function resolveWorld(w, R)
+  if not w.random then return w end
+  local pal = {}
+  for i = 1, R:NextInteger(3, 5) do pal[i] = Color3.fromHSV(R:NextNumber(), R:NextNumber(0.5, 1), 1) end
+  return { name = w.name, pal = pal, planets = R:NextInteger(4, 9), nebulas = R:NextInteger(3, 7),
+    belt = R:NextNumber() < 0.5, rings = R:NextNumber(0.2, 0.8),
+    sun = (R:NextNumber() < 0.5) and "#ffffff" or nil, bh = R:NextNumber() < 0.25 }
+end
+
+local function generateMap(w0, seed, lookDir)
+  local R = Random.new(seed)
+  local w = resolveWorld(w0, R)
+  local pal = {}
+  for i, c in ipairs(w.pal) do pal[i] = col(c) end
+  local white = Color3.new(1, 1, 1)
+  local function pc() return pal[R:NextInteger(1, #pal)] end
+  local function rdir()
+    local v
+    repeat v = Vector3.new(R:NextNumber(-1, 1), R:NextNumber(-1, 1), R:NextNumber(-1, 1)) until v.Magnitude > 0.1 and v.Magnitude <= 1
+    return v.Unit
+  end
+  local origin = Vector3.new(R:NextInteger(-8000, 8000), R:NextInteger(4000, 7000), R:NextInteger(-8000, 8000))
+  local folder = Instance.new("Folder"); folder.Name = "SX_Map"
+
+  local function P(shape, size, cf, color, mat, tr)
+    local p = Instance.new("Part")
+    p.Anchored = true; p.CanCollide = false; p.CanQuery = false; p.CanTouch = false; p.CastShadow = false
+    p.TopSurface = Enum.SurfaceType.Smooth; p.BottomSurface = Enum.SurfaceType.Smooth
+    p.Shape = shape; p.Size = size; p.CFrame = cf; p.Color = color; p.Material = mat; p.Transparency = tr or 0
+    p.Parent = folder
+    return p
+  end
+  local Ball, Block = Enum.PartType.Ball, Enum.PartType.Block
+
+  local function ring(cf, rin, rout, count, color, szmax, mat)
+    for _ = 1, count do
+      local a = R:NextNumber(0, math.pi * 2)
+      local rad = R:NextNumber(rin, rout)
+      local sz = R:NextNumber(1, szmax)
+      P(Block, Vector3.new(sz, sz * R:NextNumber(0.5, 1), sz * R:NextNumber(0.6, 1.2)),
+        cf * CFrame.Angles(0, a, 0) * CFrame.new(rad, R:NextNumber(-2, 2), 0)
+          * CFrame.Angles(R:NextNumber(0, 6), R:NextNumber(0, 6), R:NextNumber(0, 6)),
+        color:Lerp(Color3.fromRGB(90, 90, 90), R:NextNumber(0, 0.4)), mat)
+    end
+  end
+
+  -- звёзды
+  for _ = 1, 360 do
+    local d = R:NextNumber(500, 2600)
+    local sz = R:NextNumber(1.2, 4) * (d / 900)
+    local c = (R:NextNumber() < 0.55) and white or pc():Lerp(white, 0.5)
+    P(Ball, Vector3.one * sz, CFrame.new(origin + rdir() * d), c, Enum.Material.Neon)
+  end
+  -- туманности
+  for _ = 1, w.nebulas do
+    local c = pc()
+    local centre = origin + rdir() * R:NextNumber(300, 1600)
+    for _ = 1, 3 do
+      local sz = R:NextNumber(400, 1100)
+      P(Ball, Vector3.one * sz, CFrame.new(centre + rdir() * R:NextNumber(0, 250)), c, Enum.Material.Neon, R:NextNumber(0.88, 0.95))
+    end
+  end
+  -- планеты
+  local spin = {}
+  for _ = 1, w.planets do
+    local size = R:NextNumber(60, 300)
+    local dist = math.max(R:NextNumber(300, 1500), size / 2 + 280)
+    local pos = origin + rdir() * dist
+    local color = pc():Lerp(Color3.fromRGB(110, 110, 120), R:NextNumber(0, 0.45))
+    local pl = P(Ball, Vector3.one * size, CFrame.new(pos), color, MATS[R:NextInteger(1, #MATS)])
+    spin[#spin + 1] = { part = pl, rate = R:NextNumber(-0.15, 0.15) }
+    if R:NextNumber() < 0.5 then P(Ball, Vector3.one * size * 1.08, CFrame.new(pos), pc(), Enum.Material.Neon, 0.9) end
+    if R:NextNumber() < (w.rings or 0.3) then
+      local tilt = CFrame.new(pos) * CFrame.Angles(R:NextNumber(-0.6, 0.6), R:NextNumber(0, 6.28), R:NextNumber(-0.6, 0.6))
+      ring(tilt, size * 0.65, size * 1.15, 70, pc():Lerp(white, 0.3), R:NextNumber(2, 6), Enum.Material.Slate)
+    end
+  end
+  -- пояс астероидов
+  if w.belt then
+    ring(CFrame.new(origin) * CFrame.Angles(R:NextNumber(-0.3, 0.3), 0, R:NextNumber(-0.3, 0.3)), 600, 760, 170, pc(), 28, Enum.Material.Slate)
+  end
+  -- солнце
+  if w.sun then
+    local sp = origin + rdir() * R:NextNumber(1400, 2000)
+    local c = col(w.sun)
+    local sz = R:NextNumber(300, 520)
+    P(Ball, Vector3.one * sz, CFrame.new(sp), c, Enum.Material.Neon)
+    P(Ball, Vector3.one * sz * 1.5, CFrame.new(sp), c, Enum.Material.Neon, 0.88)
+  end
+  -- чёрная дыра
+  if w.bh then
+    local bp = origin + rdir() * R:NextNumber(900, 1300)
+    P(Ball, Vector3.one * 200, CFrame.new(bp), Color3.new(0, 0, 0), Enum.Material.SmoothPlastic)
+    local tilt = CFrame.new(bp) * CFrame.Angles(R:NextNumber(-0.5, 0.5), R:NextNumber(0, 6), R:NextNumber(-0.5, 0.5))
+    ring(tilt, 120, 320, 180, Color3.fromRGB(255, 150, 40), 6, Enum.Material.Neon)
+    ring(tilt, 105, 150, 80, Color3.fromRGB(255, 240, 200), 4, Enum.Material.Neon)
+    P(Ball, Vector3.one * 230, CFrame.new(bp), Color3.fromRGB(255, 120, 30), Enum.Material.Neon, 0.93)
+  end
+
+  folder.Parent = workspace
+  return { folder = folder, exitCF = CFrame.lookAt(origin, origin + lookDir), spin = spin, w = w, seed = seed }
+end
+
+---------------------------------------------------------------- ПОРТАЛЫ (стиль Рика)
+local portals = {}
+local busy, inMap, homePos = false, false, nil
+local cooldownUntil = 0
+local mapObj
+local flash
+local PORTAL_D = 44 -- тарелка 16, портал почти в 3 раза больше
+
+local function CS(list)
+  local k = {}
+  for i, v in ipairs(list) do k[i] = ColorSequenceKeypoint.new(v[1], Color3.fromRGB(v[2], v[3], v[4])) end
+  return ColorSequence.new(k)
+end
+local function NS(list)
+  local k = {}
+  for i, v in ipairs(list) do k[i] = NumberSequenceKeypoint.new(v[1], v[2]) end
+  return NumberSequence.new(k)
+end
+
+local function buildPortal(cf, D, kind)
+  local p = { cf = cf, D = D, kind = kind, x = 0, blobs = {}, grads = {}, guis = {} }
+  local folder = Instance.new("Folder"); folder.Name = "SX_Portal"
+  local car = new("Part", { Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false,
+    Transparency = 1, Size = Vector3.new(0.1, 0.1, 0.4), CFrame = cf }, folder)
+  p.folder, p.car = folder, car
+  local pg = lp:WaitForChild("PlayerGui")
+
+  local layers = {
+    { 1.00, -40, CS{{0,150,255,110},{0.25,30,190,60},{0.5,130,255,100},{0.75,10,120,40},{1,150,255,110}}, NS{{0,0.1},{1,0.1}} },
+    { 0.80, 70, CS{{0,210,255,150},{0.5,40,220,70},{1,210,255,150}}, NS{{0,0.9},{0.25,0.15},{0.5,0.9},{0.75,0.2},{1,0.9}} },
+    { 0.58, -110, CS{{0,20,150,50},{0.5,120,255,100},{1,20,150,50}}, NS{{0,0.8},{0.5,0.1},{1,0.8}} },
+    { 0.36, 160, CS{{0,230,255,200},{0.5,150,255,120},{1,230,255,200}}, NS{{0,1},{0.5,0.2},{1,1}} },
+  }
+  for _, face in ipairs({ Enum.NormalId.Front, Enum.NormalId.Back }) do
+    local sg = new("SurfaceGui", { Adornee = car, Face = face, LightInfluence = 0, Brightness = 1.5,
+      CanvasSize = Vector2.new(512, 512), AlwaysOnTop = false, ResetOnSpawn = false,
+      ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, pg)
+    p.guis[#p.guis + 1] = sg
+    local base = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(60, 225, 80), BorderSizePixel = 0 }, sg)
+    new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, base)
+    new("UIStroke", { Thickness = 12, Color = Color3.fromRGB(190, 255, 120), Transparency = 0.05 }, base)
+    for _, L in ipairs(layers) do
+      local f = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromScale(L[1], L[1]), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 }, base)
+      new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, f)
+      local g = new("UIGradient", { Color = L[3], Transparency = L[4] }, f)
+      p.grads[#p.grads + 1] = { g = g, speed = L[2] }
+    end
+    local core = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+      Size = UDim2.fromScale(0.16, 0.16), BackgroundColor3 = Color3.fromRGB(235, 255, 200),
+      BackgroundTransparency = 0.35, BorderSizePixel = 0 }, base)
+    new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, core)
+    p.core = core
+  end
+
+  local N = 44
+  for i = 1, N do
+    local b = new("Part", { Shape = Enum.PartType.Ball, Material = Enum.Material.Neon, Anchored = true,
+      CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false, Transparency = 0.05,
+      Size = Vector3.one * 0.2, TopSurface = Enum.SurfaceType.Smooth, BottomSurface = Enum.SurfaceType.Smooth,
+      Color = (i % 2 == 0) and Color3.fromRGB(190, 255, 110) or Color3.fromRGB(60, 255, 90) }, folder)
+    p.blobs[i] = { part = b, a = (i - 1) / N * math.pi * 2, k = math.random() * 0.05 + 0.05, ph = math.random() * 6.28 }
+  end
+  p.light = new("PointLight", { Color = Color3.fromRGB(80, 255, 100), Range = 60, Brightness = 0, Shadows = false }, car)
+  p.emit = new("ParticleEmitter", { Color = ColorSequence.new(Color3.fromRGB(150, 255, 140), Color3.fromRGB(40, 255, 80)),
+    LightEmission = 1, Lifetime = NumberRange.new(1, 2), Speed = NumberRange.new(2, 8), Rate = 0,
+    SpreadAngle = Vector2.new(60, 60), EmissionDirection = Enum.NormalId.Front,
+    Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1.4), NumberSequenceKeypoint.new(1, 0) }),
+    Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.2), NumberSequenceKeypoint.new(1, 1) }) }, car)
+  folder.Parent = workspace
+  return p
+end
+
+local function destroyPortal(p)
+  p.dead = true
+  if p.folder then p.folder:Destroy() end
+  for _, g in ipairs(p.guis) do pcall(function() g:Destroy() end) end
+end
+
+local function updatePortal(p, t, dt)
+  p.x = math.clamp(p.x + dt * (p.closing and -1.6 or 1.0), 0, 1)
+  if p.closing and p.x <= 0 then destroyPortal(p) return end
+  local s = 1 - (1 - p.x) ^ 3
+  local D = p.D
+  local sz = math.max(D * s, 0.05)
+  p.car.Size = Vector3.new(sz, sz, 0.4)
+  for _, g in ipairs(p.grads) do g.g.Rotation = (t * g.speed) % 360 end
+  if p.core then
+    local c = 0.16 + 0.03 * math.sin(t * 5)
+    p.core.Size = UDim2.fromScale(c, c)
+  end
+  for _, b in ipairs(p.blobs) do
+    local rad = D * 0.5 * s * (1 + 0.035 * math.sin(t * 3 + b.ph * 3))
+    local a = b.a + t * 0.35
+    b.part.Size = Vector3.one * math.max(D * b.k * s * (0.8 + 0.3 * math.sin(t * 4 + b.ph)), 0.05)
+    b.part.CFrame = p.cf * CFrame.new(math.cos(a) * rad, math.sin(a) * rad, 0)
+  end
+  p.light.Brightness = 3 * s
+  p.emit.Rate = 50 * s
+end
+
+local function fade(inn)
+  if not flash then return end
+  local tw = TweenService:Create(flash, TweenInfo.new(0.35), { BackgroundTransparency = inn and 0 or 1 })
+  tw:Play(); tw.Completed:Wait()
+end
+
+local function goToMap(p)
+  busy = true
+  task.spawn(function()
+    local ok, err = pcall(function()
+      local r = root(); if not r then return end
+      local look = CAM().CFrame.LookVector
+      fade(true)
+      local W = UNIVERSES[p.uni].worlds[p.wor]
+      for _, q in ipairs(portals) do if q ~= p then destroyPortal(q) end end
+      if mapObj then mapObj.folder:Destroy(); mapObj = nil end
+      mapObj = generateMap(W, p.seed, look)
+      applyLighting(mapObj.w)
+      p.closing = true
+      if not inMap then homePos = p.homePos end
+      inMap = true
+      local ep = buildPortal(mapObj.exitCF, PORTAL_D, "exit")
+      portals[#portals + 1] = ep
+      local lk = mapObj.exitCF.LookVector
+      heading = math.atan2(-lk.X, -lk.Z)
+      r = root()
+      r.CFrame = CFrame.new(mapObj.exitCF.Position - lk * 10) * CFrame.Angles(0, heading, 0)
+      vel = Vector3.zero
+      pushDir = lk; pushUntil = os.clock() + PUSH_T
+      cooldownUntil = os.clock() + PUSH_T + 1.5
+      notify(mapObj.w.name .. " · seed " .. mapObj.seed)
+      fade(false)
+    end)
+    if not ok then warn("[SAUCER-X] " .. tostring(err)); if flash then flash.BackgroundTransparency = 1 end end
+    busy = false
+  end)
+end
+
+local function returnHome()
+  if busy then return end
+  busy = true
+  task.spawn(function()
+    local ok, err = pcall(function()
+      fade(true)
+      for _, q in ipairs(portals) do destroyPortal(q) end
+      table.clear(portals)
+      if mapObj then mapObj.folder:Destroy(); mapObj = nil end
+      restoreLighting()
+      local r = root()
+      if r and homePos then
+        r.CFrame = CFrame.new(homePos) * CFrame.Angles(0, heading, 0)
+        vel = Vector3.zero
+      end
+      pushUntil = 0
+      inMap = false
+      cooldownUntil = os.clock() + 2
+      notify("Ты дома")
+      fade(false)
+    end)
+    if not ok then warn("[SAUCER-X] " .. tostring(err)); if flash then flash.BackgroundTransparency = 1 end end
+    busy = false
+  end)
+end
+
+local function enterPortal(p)
+  if p.kind == "home" then goToMap(p) else returnHome() end
+end
+
+local function checkPortals(r)
+  local now = os.clock()
+  for _, p in ipairs(portals) do
+    local l = p.cf:PointToObjectSpace(r.Position)
+    local lastZ = p.lastZ
+    p.lastZ = l.Z
+    if not busy and now > cooldownUntil and p.x >= 0.85 and not p.closing then
+      local crossed = lastZ and (lastZ * l.Z <= 0) and math.abs(lastZ - l.Z) < 80
+      if (math.abs(l.Z) < 7 or crossed) and math.sqrt(l.X * l.X + l.Y * l.Y) < p.D * 0.42 then
+        enterPortal(p)
+        return
+      end
+    end
+  end
+end
+
+local function closeHomePortals()
+  for _, p in ipairs(portals) do if p.kind == "home" then p.closing = true end end
+end
+
+local function openPortal(uni, wor)
+  if busy then return end
+  local r = root()
+  if not r then notify("Нет персонажа"); return end
+  if not S.fly then setFly(true) end
+  r = root()
+  closeHomePortals()
+  local start = r.Position
+  local look = CAM().CFrame.LookVector
+  local flat = Vector3.new(look.X, 0, look.Z)
+  if flat.Magnitude < 0.05 then local l2 = r.CFrame.LookVector; flat = Vector3.new(l2.X, 0, l2.Z) end
+  flat = flat.Unit
+  local D = PORTAL_D
+  local center = start + flat * 75 + Vector3.new(0, D * 0.42, 0)
+  local cf = CFrame.lookAt(center, center - flat)
+  local W = UNIVERSES[uni].worlds[wor]
+  notify("Открываю портал: " .. W.name)
+  task.spawn(function()
+    local orb = new("Part", { Shape = Enum.PartType.Ball, Material = Enum.Material.Neon, Color = Color3.fromRGB(80, 255, 110),
+      Size = Vector3.one * 2, Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false }, workspace)
+    new("PointLight", { Color = Color3.fromRGB(80, 255, 110), Range = 30, Brightness = 4 }, orb)
+    new("ParticleEmitter", { Color = ColorSequence.new(Color3.fromRGB(120, 255, 140)), LightEmission = 1, Rate = 90,
+      Lifetime = NumberRange.new(0.5, 0.8), Speed = NumberRange.new(0, 2),
+      Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 2.5), NumberSequenceKeypoint.new(1, 0) }) }, orb)
+    local from = start - Vector3.new(0, 3.5, 0)
+    local T, t0 = 0.9, os.clock()
+    while orb.Parent do
+      local a = (os.clock() - t0) / T
+      if a >= 1 then break end
+      local e = a * a * (3 - 2 * a)
+      orb.Position = from:Lerp(center, e) + Vector3.new(0, math.sin(a * math.pi) * 6, 0)
+      orb.Size = Vector3.one * (2 + e * 6 + math.sin(a * 30) * 0.3)
+      RunService.Heartbeat:Wait()
+    end
+    orb:Destroy()
+    local p = buildPortal(cf, D, "home")
+    p.uni, p.wor, p.seed, p.homePos = uni, wor, math.random(1, 1000000000), start
+    portals[#portals + 1] = p
+    notify("Портал открыт. Лети в него")
+  end)
+end
+
+---------------------------------------------------------------- АВТОПИЛОТ
+local function nearestPortal(pos)
+  local best, bd
+  for _, p in ipairs(portals) do
+    if not p.closing then
+      local d = (p.cf.Position - pos).Magnitude
+      if not bd or d < bd then best, bd = p, d end
+    end
+  end
+  return best
+end
+
+local function toward(target, pos, minMul)
+  local d = target - pos
+  local dist = d.Magnitude
+  if dist < 4 then return Vector3.zero, 0 end
+  return d.Unit, math.clamp(dist / 60, minMul or 0.25, 1)
+end
+
+local function autoDir(pos)
+  local m = S.mode
+  if m == "cruise" then
+    return CAM().CFrame.LookVector, 1
+  elseif m == "orbit" then
+    local c = S.orbitCenter or pos
+    local rel = Vector3.new(pos.X - c.X, 0, pos.Z - c.Z)
+    if rel.Magnitude < 1 then rel = Vector3.new(1, 0, 0) end
+    local radial = rel.Unit
+    local tang = Vector3.new(-radial.Z, 0, radial.X)
+    local err = S.orbitR - rel.Magnitude
+    local dy = c.Y - pos.Y
+    local d = tang + radial * math.clamp(err / 30, -1, 1) + Vector3.new(0, math.clamp(dy / 30, -1, 1), 0)
+    return d.Unit, 1
+  elseif m == "wander" then
+    if not S.wTarget or (S.wTarget - pos).Magnitude < 25 then
+      S.wTarget = pos + Vector3.new(math.random(-400, 400), math.random(-60, 120), math.random(-400, 400))
+    end
+    return toward(S.wTarget, pos, 0.5)
+  elseif m == "portal" then
+    local p = nearestPortal(pos)
+    if not p then return Vector3.zero, 0 end
+    return toward(p.cf.Position, pos, 0.5)
+  elseif m == "point" then
+    if not S.waypoint then return Vector3.zero, 0 end
+    return toward(S.waypoint, pos, 0.25)
+  end
+  return Vector3.zero, 0
+end
+
+setAuto = function(on)
+  if on and not S.fly then setFly(true) end
+  S.auto = on
+  if on then
+    local r = root()
+    S.orbitCenter = S.waypoint or (r and r.Position)
+    S.wTarget = nil
+    notify("Автопилот: " .. MODE_NAME[S.mode])
+  else
+    notify("Автопилот выключен")
+  end
+  if UI.auto then UI.auto.set(on) end
+end
+
+local function manualDir()
+  local h = hum(); if not h then return Vector3.zero end
+  local c = CAM().CFrame
+  local mv = h.MoveDirection
+  local d = Vector3.zero
+  if mv.Magnitude > 0.01 then
+    local fl = Vector3.new(c.LookVector.X, 0, c.LookVector.Z)
+    local fr = Vector3.new(c.RightVector.X, 0, c.RightVector.Z)
+    if fl.Magnitude > 0.01 then fl = fl.Unit else fl = Vector3.zero end
+    if fr.Magnitude > 0.01 then fr = fr.Unit else fr = Vector3.zero end
+    d = c.LookVector * mv:Dot(fl) + c.RightVector * mv:Dot(fr)
+  end
+  if btnUp or keyUp then d += Vector3.new(0, 1, 0) end
+  if btnDown or keyDown then d -= Vector3.new(0, 1, 0) end
+  if d.Magnitude > 1 then d = d.Unit end
+  return d
+end
+
+---------------------------------------------------------------- ИНТЕРФЕЙС
 local C = {
-	hull    = Color3.fromRGB(118, 122, 104),
-	hull2   = Color3.fromRGB(88, 92, 80),
-	dark    = Color3.fromRGB(44, 46, 44),
-	black   = Color3.fromRGB(24, 26, 29),
-	orange  = Color3.fromRGB(255, 192, 36),
-	red     = Color3.fromRGB(255, 70, 60),
-	glass   = Color3.fromRGB(122, 160, 185),
-	brass   = Color3.fromRGB(160, 132, 64),
-	tape    = Color3.fromRGB(196, 196, 182),
-	seat    = Color3.fromRGB(104, 76, 72),
-	cushion = Color3.fromRGB(146, 98, 92),
-	can     = Color3.fromRGB(205, 100, 135),
-	silver  = Color3.fromRGB(180, 184, 190),
-	bottle  = Color3.fromRGB(34, 110, 68),
-	bottle2 = Color3.fromRGB(64, 136, 168),
-	blueFire = Color3.fromRGB(35, 140, 255),
-	cyanFire = Color3.fromRGB(110, 225, 255),
-	coreFire = Color3.fromRGB(220, 250, 255),
-	green   = Color3.fromRGB(110, 255, 130),
-	copper  = Color3.fromRGB(184, 115, 51),
-	cyan    = Color3.fromRGB(110, 230, 255),
-	lens    = Color3.fromRGB(255, 244, 205),
+  bg = Color3.fromRGB(14, 17, 24), panel = Color3.fromRGB(22, 28, 40), line = Color3.fromRGB(40, 50, 74),
+  text = Color3.fromRGB(230, 238, 245), mute = Color3.fromRGB(135, 150, 172), acc = Color3.fromRGB(57, 255, 106),
+  dark = Color3.fromRGB(6, 20, 11),
 }
+local function corner(o, r) return new("UICorner", { CornerRadius = UDim.new(0, r) }, o) end
+local function isPress(i) return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch end
 
-local function say(text)
-	lastMsg = text
-	if statusLabel then statusLabel.Text = text end
+local function guiParent()
+  local ok, h = pcall(function() return gethui and gethui() end)
+  if ok and h then return h end
+  return lp:WaitForChild("PlayerGui")
 end
 
-local function getChar()
-	local c = lp.Character
-	if not c then return nil end
-	return c, c:FindFirstChildOfClass("Humanoid"), c:FindFirstChild("HumanoidRootPart")
+local gui = new("ScreenGui", { Name = "SaucerX", ResetOnSpawn = false, DisplayOrder = 999, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, guiParent())
+local flashGui = new("ScreenGui", { Name = "SaucerX_Flash", ResetOnSpawn = false, DisplayOrder = 1000, IgnoreGuiInset = true }, guiParent())
+flash = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(110, 255, 140), BackgroundTransparency = 1, BorderSizePixel = 0, Active = false }, flashGui)
+
+local win = new("Frame", { Size = UDim2.fromOffset(222, 312), Position = UDim2.new(0, 10, 0.5, -156), BackgroundColor3 = C.bg, BorderSizePixel = 0 }, gui)
+corner(win, 10)
+new("UIStroke", { Color = C.line, Thickness = 1 }, win)
+
+local top = new("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, win)
+new("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -60, 1, 0),
+  Text = "SAUCER-X  <font color='#879aac' size='10'>v7</font>", RichText = true, Font = Enum.Font.GothamBold, TextSize = 13,
+  TextColor3 = C.acc, TextXAlignment = Enum.TextXAlignment.Left }, top)
+local function topBtn(txt, x)
+  local b = new("TextButton", { Text = txt, Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = C.mute, BackgroundTransparency = 1,
+    Size = UDim2.fromOffset(24, 24), Position = UDim2.new(1, x, 0, 2) }, top)
+  return b
+end
+local btnMin, btnClose = topBtn("–", -50), topBtn("×", -26)
+
+local tabsBar = new("Frame", { Position = UDim2.fromOffset(8, 30), Size = UDim2.new(1, -16, 0, 22), BackgroundTransparency = 1 }, win)
+new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4) }, tabsBar)
+local pageHolder = new("Frame", { Position = UDim2.fromOffset(0, 56), Size = UDim2.new(1, 0, 1, -78), BackgroundTransparency = 1, ClipsDescendants = true }, win)
+UI.status = new("TextLabel", { Position = UDim2.new(0, 10, 1, -20), Size = UDim2.new(1, -20, 0, 18), BackgroundTransparency = 1,
+  Text = "Готово", Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = C.mute, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, win)
+
+local orb = new("TextButton", { Visible = false, Size = UDim2.fromOffset(38, 38), Position = win.Position, BackgroundColor3 = C.bg,
+  Text = "SX", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = C.acc, AutoButtonColor = false }, gui)
+corner(orb, 19)
+new("UIStroke", { Color = C.acc, Thickness = 1.5 }, orb)
+
+local function drag(handle, target, onTap)
+  local dragging, start, orig, moved = false, nil, nil, false
+  handle.InputBegan:Connect(function(i)
+    if isPress(i) then dragging = true; moved = false; start = i.Position; orig = target.Position end
+  end)
+  bind(UIS.InputChanged, function(i)
+    if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+      local d = i.Position - start
+      if d.Magnitude > 5 then moved = true end
+      target.Position = UDim2.new(orig.X.Scale, orig.X.Offset + d.X, orig.Y.Scale, orig.Y.Offset + d.Y)
+    end
+  end)
+  bind(UIS.InputEnded, function(i)
+    if dragging and isPress(i) then
+      dragging = false
+      if not moved and onTap then onTap() end
+    end
+  end)
+end
+drag(top, win)
+drag(orb, orb, function() orb.Visible = false; win.Position = orb.Position; win.Visible = true end)
+btnMin.MouseButton1Click:Connect(function() orb.Position = win.Position; win.Visible = false; orb.Visible = true end)
+
+local pages, tabBtns = {}, {}
+local function mkPage()
+  local sf = new("ScrollingFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2,
+    ScrollBarImageColor3 = C.acc, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false }, pageHolder)
+  new("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, sf)
+  new("UIPadding", { PaddingTop = UDim.new(0, 2), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 10), PaddingBottom = UDim.new(0, 6) }, sf)
+  pages[#pages + 1] = sf
+  return sf
+end
+local function showPage(n)
+  for i, p in ipairs(pages) do
+    p.Visible = (i == n)
+    local b = tabBtns[i]
+    b.BackgroundColor3 = (i == n) and C.acc or C.panel
+    b.TextColor3 = (i == n) and C.dark or C.mute
+  end
+end
+local function mkTab(name, n)
+  local b = new("TextButton", { Size = UDim2.new(1 / 3, -3, 1, 0), Text = name, Font = Enum.Font.GothamBold, TextSize = 10,
+    BackgroundColor3 = C.panel, TextColor3 = C.mute, AutoButtonColor = false, BorderSizePixel = 0 }, tabsBar)
+  corner(b, 6)
+  b.MouseButton1Click:Connect(function() showPage(n) end)
+  tabBtns[n] = b
+end
+mkTab("ТАРЕЛКА", 1); mkTab("АВТО", 2); mkTab("ПОРТАЛ", 3)
+local pFly, pAuto, pPortal = mkPage(), mkPage(), mkPage()
+
+local ord = 0
+local function nextOrder() ord += 10; return ord end
+local function rowFrame(parent, h)
+  local r = new("Frame", { Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = C.panel, BorderSizePixel = 0, LayoutOrder = nextOrder() }, parent)
+  corner(r, 6)
+  return r
+end
+local function rowLabel(parent, text, w)
+  return new("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, w or -52, 1, 0),
+    Text = text, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left }, parent)
+end
+local function caption(parent, text)
+  return new("TextLabel", { Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1, Text = string.upper(text), Font = Enum.Font.GothamBold,
+    TextSize = 9, TextColor3 = C.mute, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = nextOrder() }, parent)
 end
 
-local function groundY(from, ignore)
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = ignore
-	local res = Workspace:Raycast(from, Vector3.new(0, -800, 0), params)
-	return res and res.Position.Y or nil
+local function toggle(parent, label, def, cb)
+  local row = rowFrame(parent, 26)
+  rowLabel(row, label)
+  local sw = new("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(34, 16),
+    BackgroundColor3 = C.line, BorderSizePixel = 0 }, row)
+  corner(sw, 8)
+  local kn = new("Frame", { Size = UDim2.fromOffset(12, 12), Position = UDim2.fromOffset(2, 2), BackgroundColor3 = C.text, BorderSizePixel = 0 }, sw)
+  corner(kn, 6)
+  local state = def
+  local function paint()
+    TweenService:Create(sw, TweenInfo.new(0.15), { BackgroundColor3 = state and C.acc or C.line }):Play()
+    TweenService:Create(kn, TweenInfo.new(0.15), { Position = state and UDim2.fromOffset(20, 2) or UDim2.fromOffset(2, 2) }):Play()
+  end
+  local btn = new("TextButton", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Text = "" }, row)
+  btn.MouseButton1Click:Connect(function() state = not state; paint(); cb(state) end)
+  paint()
+  return { set = function(v) if v ~= state then state = v; paint() end end, get = function() return state end }
 end
 
--- вектор движения от джойстика / клавиатуры (x вправо, z назад)
-local controls
-task.spawn(function()
-	local ok, res = pcall(function()
-		local ps = lp:WaitForChild("PlayerScripts", 5)
-		local pm = ps and ps:WaitForChild("PlayerModule", 5)
-		return pm and require(pm):GetControls()
-	end)
-	if ok then controls = res end
+local function button(parent, text, bg, fg, cb, h)
+  local b = new("TextButton", { Size = UDim2.new(1, 0, 0, h or 26), Text = text, Font = Enum.Font.GothamBold, TextSize = 12,
+    BackgroundColor3 = bg or C.panel, TextColor3 = fg or C.text, AutoButtonColor = true, BorderSizePixel = 0, LayoutOrder = nextOrder() }, parent)
+  corner(b, 6)
+  b.MouseButton1Click:Connect(cb)
+  return b
+end
+
+local releaseFns = {}
+bind(UIS.InputEnded, function(i)
+  if isPress(i) then
+    btnUp, btnDown = false, false
+    for _, f in ipairs(releaseFns) do f() end
+  end
 end)
 
-local function getMove()
-	if controls then
-		local ok, v = pcall(function() return controls:GetMoveVector() end)
-		if ok and typeof(v) == "Vector3" then return v end
-	end
-	local _, h = getChar()
-	local cam = Workspace.CurrentCamera
-	if h and cam then
-		local rel = cam.CFrame:VectorToObjectSpace(h.MoveDirection)
-		return Vector3.new(rel.X, 0, rel.Z)
-	end
-	return Vector3.zero
+local function stepper(parent, label, mn, mx, st, val, cb)
+  local row = rowFrame(parent, 26)
+  rowLabel(row, label, -100)
+  local value, holding = val, nil
+  local vl = new("TextLabel", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -30, 0.5, 0),
+    Size = UDim2.fromOffset(38, 18), Text = tostring(val), Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.acc }, row)
+  local function apply(d) value = math.clamp(value + d, mn, mx); vl.Text = tostring(value); cb(value) end
+  local function mk(txt, x, d)
+    local b = new("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, x, 0.5, 0), Size = UDim2.fromOffset(18, 18),
+      Text = txt, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = C.text, BackgroundColor3 = C.line, AutoButtonColor = false, BorderSizePixel = 0 }, row)
+    corner(b, 5)
+    b.InputBegan:Connect(function(i)
+      if not isPress(i) then return end
+      local id = {}; holding = id
+      apply(d)
+      task.spawn(function() task.wait(0.4); while holding == id do apply(d); task.wait(0.05) end end)
+    end)
+  end
+  mk("–", -70, -st); mk("+", -8, st)
+  releaseFns[#releaseFns + 1] = function() holding = nil end
+  return { set = function(v) value = v; vl.Text = tostring(v) end }
 end
 
----------------------------------------------------------------------
--- Анимация частей (двери / капот / багажник / колёса / штурвал)
----------------------------------------------------------------------
-local groupXf = {}
-local function ease(t) return t * t * (3 - 2 * t) end
-
-local function applyAlpha(group, a)
-	local xf = groupXf[group]
-	local isDoor = (group == "doorL" or group == "doorR")
-	for _, e in ipairs(anim[group]) do
-		local w = e.w
-		if w and w.Parent then
-			if e.fn then w.C0 = e.fn(a) else w.C0 = xf(a) * e.closed end
-			if e.cc then
-				if isDoor then
-					-- пока дверь движется, не толкаем игрока; закрытая и открытая (трап) — твёрдые
-					e.part.CanCollide = (a <= 0.001 or a >= 0.999)
-				else
-					e.part.CanCollide = (a <= 0.001)
-				end
-			end
-		end
-	end
+local function chips(parent, opts, default, cb)
+  local holder = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = nextOrder() }, parent)
+  new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Wraps = true, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, holder)
+  local btns = {}
+  local function sel(id)
+    for k, b in pairs(btns) do
+      local on = (k == id)
+      b.BackgroundColor3 = on and C.acc or C.panel
+      b.TextColor3 = on and C.dark or C.text
+    end
+  end
+  for n, o in ipairs(opts) do
+    local b = new("TextButton", { AutoButtonColor = false, Size = UDim2.new(0, 0, 0, 22), AutomaticSize = Enum.AutomaticSize.X,
+      Text = o[2], Font = Enum.Font.GothamMedium, TextSize = 11, BackgroundColor3 = C.panel, TextColor3 = C.text, BorderSizePixel = 0, LayoutOrder = n }, holder)
+    corner(b, 6)
+    new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, b)
+    btns[o[1]] = b
+    b.MouseButton1Click:Connect(function() sel(o[1]); cb(o[1]) end)
+  end
+  sel(default)
+  return holder, sel
 end
 
-local function applySteer(a)
-	for _, e in ipairs(anim.steer) do
-		if e.w and e.w.Parent then e.w.C0 = groupXf.steer(a) * e.closed end
-	end
+-- ВКЛАДКА: ТАРЕЛКА
+UI.fly = toggle(pFly, "Тарелка / полёт", false, function(v) setFly(v) end)
+do
+  local row = new("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, LayoutOrder = nextOrder() }, pFly)
+  new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5) }, row)
+  local function hold(text, setter)
+    local b = new("TextButton", { Size = UDim2.new(0.5, -3, 1, 0), Text = text, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text,
+      BackgroundColor3 = C.panel, AutoButtonColor = false, BorderSizePixel = 0 }, row)
+    corner(b, 6)
+    b.InputBegan:Connect(function(i) if isPress(i) then setter(true); b.BackgroundColor3 = C.line end end)
+    b.InputEnded:Connect(function(i) if isPress(i) then setter(false); b.BackgroundColor3 = C.panel end end)
+    releaseFns[#releaseFns + 1] = function() b.BackgroundColor3 = C.panel end
+  end
+  hold("▲ ВВЕРХ", function(v) btnUp = v end)
+  hold("▼ ВНИЗ", function(v) btnDown = v end)
 end
-
-setGroup = function(group, open, instant)
-	state[group] = open
-	gen[group] = gen[group] + 1
-	local my = gen[group]
-	local from, to = alpha[group], open and 1 or 0
-	if instant or from == to then
-		alpha[group] = to
-		applyAlpha(group, to)
-		return
-	end
-	local dur = 0.9
-	if group == "hood" or group == "trunk" then dur = 0.7 end
-	if group == "gear" then dur = 0.8 end
-	task.spawn(function()
-		local t0 = os.clock()
-		while gen[group] == my and ship do
-			local k = math.clamp((os.clock() - t0) / dur, 0, 1)
-			alpha[group] = from + (to - from) * ease(k)
-			applyAlpha(group, alpha[group])
-			if k >= 1 then break end
-			RunService.Heartbeat:Wait()
-		end
-	end)
+stepper(pFly, "Скорость", 10, 500, 10, S.speed, function(v) S.speed = v end)
+toggle(pFly, "Турбо x2", false, function(v) S.turbo = v end)
+toggle(pFly, "Подсветка", true, function(v) S.light = v; if saucerLight then saucerLight.Enabled = v end end)
+do
+  local row = rowFrame(pFly, 28)
+  new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8), HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center }, row)
+  local dots = {}
+  for i, c in ipairs(COLORS) do
+    local d = new("TextButton", { Size = UDim2.fromOffset(18, 18), Text = "", BackgroundColor3 = c, AutoButtonColor = false, BorderSizePixel = 0 }, row)
+    corner(d, 9)
+    local st = new("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 2, Transparency = (i == 1) and 0 or 1 }, d)
+    dots[i] = st
+    d.MouseButton1Click:Connect(function()
+      for k, s2 in ipairs(dots) do s2.Transparency = (k == i) and 0 or 1 end
+      setAccent(c)
+    end)
+  end
 end
+button(pFly, "Зависнуть (стоп)", C.panel, C.text, function() vel = Vector3.zero; pushUntil = 0; notify("Стоп") end)
 
----------------------------------------------------------------------
--- Строительство тарелки
----------------------------------------------------------------------
-local DA, DB, DC, DE = 4.5, 8.0, 6.5, 0.75   -- полуоси купола и «квадратность» формы
-
-local function spow(v, e)
-	if v < 0 then return -((-v) ^ e) end
-	return v ^ e
-end
-
--- точка на поверхности купола (th — угол вокруг, ph — от вершины)
-local function P(th, ph)
-	local s = math.sin(ph)
-	return Vector3.new(DA * s * spow(math.cos(th), DE), DB * math.cos(ph), DC * s * spow(math.sin(th), DE))
-end
-
-local function mk(name, size, color, mat, transp, shape)
-	local p = Instance.new("Part")
-	p.Name = name
-	if shape then p.Shape = shape end
-	p.Size = size
-	p.Color = color
-	p.Material = mat or Enum.Material.SmoothPlastic
-	p.Transparency = transp or 0
-	p.Anchored = false
-	p.CanCollide = false
-	p.CanTouch = false
-	p.Massless = true
-	p.CastShadow = false
-	p.TopSurface = Enum.SurfaceType.Smooth
-	p.BottomSurface = Enum.SurfaceType.Smooth
-	return p
-end
-
-local function addHint(part, kind, textA, textB, group, offset)
-	if not part then return end
-	local bb = Instance.new("BillboardGui")
-	bb.Name = "SaucerHint"
-	bb.Size = UDim2.fromOffset(130, 26)
-	bb.StudsOffset = offset or Vector3.new(0, 1.5, 0)
-	bb.AlwaysOnTop = false
-	bb.LightInfluence = 0
-	bb.Active = false
-	pcall(function() bb.MaxDistance = 45 end)
-	bb.Adornee = part
-	bb.Parent = part
-	local lb = Instance.new("TextLabel")
-	lb.Size = UDim2.new(1, 0, 1, 0)
-	lb.BackgroundColor3 = Color3.fromRGB(13, 17, 25)
-	lb.BackgroundTransparency = 0.2
-	lb.BorderSizePixel = 0
-	lb.Font = Enum.Font.GothamBold
-	lb.TextSize = 13
-	lb.TextColor3 = Color3.fromRGB(255, 176, 30)
-	lb.Text = textA or ""
-	lb.Parent = bb
-	local cr = Instance.new("UICorner")
-	cr.CornerRadius = UDim.new(0, 8)
-	cr.Parent = lb
-	hints[#hints + 1] = { lb = lb, kind = kind, a = textA, b = textB, group = group }
-end
-
-local function buildShip(spawnCF)
-	ship = Instance.new("Model")
-	ship.Name = "SaucerX_Ship"
-
-	root = Instance.new("Part")
-	root.Name = "Root"
-	root.Size = Vector3.new(1, 1, 1)
-	root.Transparency = 1
-	root.Anchored = true
-	root.CanCollide = false
-	root.CanQuery = false
-	root.CanTouch = false
-	root.CFrame = spawnCF
-	root.Parent = ship
-	ship.PrimaryPart = root
-
-	clickActs, passThrough, hints = {}, {}, {}
-	lightList, lensList, flames = {}, {}, {}
-	for _, g in ipairs(GROUPS) do
-		gen[g] = gen[g] + 1
-		alpha[g] = 0
-		state[g] = false
-		anim[g] = {}
-	end
-	anim.steer = {}
-	wheelSpin, lastSpin, steerAng, lastSteer = 0, 0, 0, 0
-
-	local MET, NEON, FAB, GLS = Enum.Material.Metal, Enum.Material.Neon, Enum.Material.Fabric, Enum.Material.Glass
-	local CYL = Enum.PartType.Cylinder
-
-	-- добавить деталь: cf — положение относительно центра тарелки
-	-- o.group = группа анимации, o.collide = твёрдая, o.query = false (нажатия и лучи проходят),
-	-- o.act = действие по нажатию, o.pass = нажатие проходит сквозь деталь, o.fn = своя функция анимации
-	local function add(p, cf, o)
-		o = o or {}
-		p.CFrame = root.CFrame * cf
-		p.CanCollide = (o.collide == true)
-		p.CanQuery = (o.query ~= false)
-		local w = Instance.new("Weld")
-		w.Part0 = root
-		w.Part1 = p
-		w.C0 = cf
-		w.C1 = CFrame.new()
-		w.Parent = p
-		p.Parent = ship
-		if o.group then
-			anim[o.group][#anim[o.group] + 1] = { w = w, part = p, closed = cf, cc = (o.collide == true), fn = o.fn }
-		end
-		if o.act then clickActs[p] = o.act end
-		if o.pass then passThrough[p] = true end
-		return p
-	end
-
-	local function B(name, sx, sy, sz, x, y, z, color, mat, o)
-		return add(mk(name, Vector3.new(sx, sy, sz), color, mat), CFrame.new(x, y, z), o)
-	end
-
-	local function bar(a, b, thick, color, mat, group)
-		local d = b - a
-		local len = d.Magnitude
-		if len < 0.05 then return end
-		local mid = (a + b) / 2
-		add(mk("Rib", Vector3.new(thick, thick, len + 0.04), color, mat), CFrame.lookAt(mid, mid + d),
-			{ group = group, query = false })
-	end
-
-	local actL = { kind = "group", name = "doorL" }
-	local actR = { kind = "group", name = "doorR" }
-	local actHood = { kind = "group", name = "hood" }
-	local actTrunk = { kind = "group", name = "trunk" }
-	local actLight = { kind = "lights" }
-	local actSeatL = { kind = "seat", side = -1 }
-	local actSeatR = { kind = "seat", side = 1 }
-
-	-- угол открытия двери: трап должен дойти до земли
-	do
-		local top = P(0, math.rad(40))
-		local rel = Vector3.new(top.X - DA, top.Y, 0)
-		doorOpen = 2.1
-		local a = 1.6
-		while a <= 2.5 do
-			local v = CFrame.Angles(0, 0, -a) * rel
-			if v.Y <= -(REST_DOWN - 0.15) then doorOpen = a; break end
-			a = a + 0.02
-		end
-	end
-
-	-------------------------------------------------- Корпус
-	B("Floor", 9, 2.05, 23, 0, -1.025, 0, C.hull, MET, { collide = true })
-	B("Carpet", 8.4, 0.04, 13, 0, 0.02, 0, C.dark, nil, { query = false })
-	B("Skirt", 9.2, 0.5, 23.4, 0, -1.8, 0, C.hull2, nil, { query = false })
-	B("LedL", 0.12, 0.22, 20, -4.56, -1.0, 0, C.orange, NEON, { query = false })
-	B("LedR", 0.12, 0.22, 20, 4.56, -1.0, 0, C.orange, NEON, { query = false })
-	B("BumperF", 9.4, 0.9, 0.5, 0, -1.1, -11.7, C.dark, nil, { collide = true })
-	B("BumperR", 9.4, 0.9, 0.5, 0, -1.1, 11.7, C.dark, nil, { collide = true })
-
-	-------------------------------------------------- Подкапотный отсек
-	for _, s in ipairs({ -1, 1 }) do
-		B("HoodWall", 0.5, 1.5, 5.1, s * 4.25, 0.75, -9.05, C.hull, MET, { collide = true, act = actHood })
-		B("TrunkWall", 0.5, 1.5, 5.1, s * 4.25, 0.75, 9.05, C.hull, MET, { collide = true, act = actTrunk })
-	end
-	B("HoodFront", 9, 1.5, 0.5, 0, 0.75, -11.25, C.hull, MET, { collide = true, act = actHood })
-	B("HoodBulk", 8, 1.5, 0.4, 0, 0.75, -6.7, C.hull2, MET, { collide = true, act = actHood })
-	add(mk("Engine", Vector3.new(4, 1.6, 1.6), C.copper, MET, 0, CYL), CFrame.new(0, 0.8, -9.4), { act = actHood })
-	add(mk("PortalTube", Vector3.new(2, 0.9, 0.9), C.green, NEON, 0, CYL),
-		CFrame.new(-2.6, 1.0, -8.4) * CFrame.Angles(0, 0, math.pi / 2), { act = actHood })
-	B("Battery", 1.6, 1, 1.2, 2.6, 0.5, -8.3, C.silver, MET, { act = actHood })
-
-	-------------------------------------------------- Багажный отсек
-	B("TrunkFront", 8, 1.5, 0.4, 0, 0.75, 6.7, C.hull2, MET, { collide = true, act = actTrunk })
-	B("TrunkRear", 9, 1.5, 0.5, 0, 0.75, 11.25, C.hull, MET, { collide = true, act = actTrunk })
-	B("Crate", 2.4, 1.2, 2.0, 0.2, 0.6, 9.8, C.tape, FAB, { act = actTrunk })
-	add(mk("CanPink", Vector3.new(1.1, 0.8, 0.8), C.can, MET, 0, CYL),
-		CFrame.new(-2.6, 0.55, 9.3) * CFrame.Angles(0, 0, math.pi / 2), { act = actTrunk })
-	add(mk("CanSilver", Vector3.new(1.1, 0.8, 0.8), C.silver, MET, 0, CYL),
-		CFrame.new(-1.6, 0.55, 10.3) * CFrame.Angles(0, 0, math.pi / 2), { act = actTrunk })
-	add(mk("Bottle1", Vector3.new(1.7, 0.7, 0.7), C.bottle, GLS, 0.2, CYL),
-		CFrame.new(2.5, 0.85, 9.6) * CFrame.Angles(0, 0, math.pi / 2), { act = actTrunk })
-	add(mk("Bottle2", Vector3.new(1.7, 0.7, 0.7), C.bottle2, GLS, 0.2, CYL),
-		CFrame.new(3.2, 0.85, 10.4) * CFrame.Angles(0, 0, math.pi / 2), { act = actTrunk })
-
-	-------------------------------------------------- Капот и багажник (крышки)
-	local hoodLid = B("Hood", 9, 0.4, 5.0, 0, 1.7, -9.0, C.hull, MET, { group = "hood", collide = true, act = actHood })
-	B("HoodLedA", 0.25, 0.06, 4.4, -1.4, 1.93, -9.0, C.orange, NEON, { group = "hood", query = false })
-	B("HoodLedB", 0.25, 0.06, 4.4, 1.4, 1.93, -9.0, C.orange, NEON, { group = "hood", query = false })
-	B("HoodVent", 2.4, 0.06, 1.2, 0, 1.93, -8.0, C.black, nil, { group = "hood", query = false })
-	local trunkLid = B("Trunk", 9, 0.4, 5.0, 0, 1.7, 9.0, C.hull, MET, { group = "trunk", collide = true, act = actTrunk })
-	B("TrunkLedA", 0.25, 0.06, 4.4, -1.4, 1.93, 9.0, C.orange, NEON, { group = "trunk", query = false })
-	B("TrunkLedB", 0.25, 0.06, 4.4, 1.4, 1.93, 9.0, C.orange, NEON, { group = "trunk", query = false })
-	addHint(hoodLid, "group", "🔧 Капот: открыть", "🔧 Капот: закрыть", "hood", Vector3.new(0, 1.6, 0))
-	addHint(trunkLid, "group", "🧳 Багажник: открыть", "🧳 Багажник: закрыть", "trunk", Vector3.new(0, 1.6, 0))
-
-	-------------------------------------------------- Фары и задние огни
-	for _, s in ipairs({ -1, 1 }) do
-		B("LightHousing", 1.5, 1.0, 0.35, s * 3.2, 0.75, -11.6, C.hull2, MET, { collide = false })
-		local lens = B("Lens", 1.1, 0.7, 0.18, s * 3.2, 0.75, -11.82, C.lens, NEON, { act = actLight })
-		lensList[#lensList + 1] = lens
-		local function spot(angle, range, bright)
-			local sp = Instance.new("SpotLight")
-			sp.Face = Enum.NormalId.Front
-			sp.Angle = angle
-			sp.Range = range
-			sp.Brightness = bright
-			sp.Color = Color3.fromRGB(255, 244, 214)
-			sp.Shadows = false
-			sp.Parent = lens
-			lightList[#lightList + 1] = sp
-		end
-		spot(60, 70, 3)      -- ближний
-		spot(28, 140, 2)     -- дальний
-		B("TailLight", 1.1, 0.5, 0.15, s * 3.4, 0.9, 11.55, C.red, NEON, { query = false })
-	end
-
-	-------------------------------------------------- Реактивные капсулы (без светящегося синего пламени)
-	for _, s in ipairs({ -1, 1 }) do
-		add(mk("Pod", Vector3.new(1.5, 2.2, 2.2), C.hull2, MET, 0, CYL),
-			CFrame.new(s * 2.6, 0.2, 12.3) * CFrame.Angles(0, math.pi / 2, 0), { collide = false })
-		-- тёмное сопло вместо светящегося диска
-		add(mk("PodNozzle", Vector3.new(0.2, 1.7, 1.7), C.black, MET, 0, CYL),
-			CFrame.new(s * 2.6, 0.2, 13.1) * CFrame.Angles(0, math.pi / 2, 0), { query = false })
-	end
-
-	-------------------------------------------------- Колёса (убираются внутрь корпуса)
-	for _, s in ipairs({ -1, 1 }) do
-		for _, wz in ipairs({ -7.5, 7.5 }) do
-			local sx, z = s, wz
-			add(mk("Tire", Vector3.new(0.9, 2, 2), C.black, nil, 0, CYL), CFrame.new(sx * 4.65, -1.0, z), {
-				group = "gear",
-				fn = function(a) return CFrame.new(sx * (4.65 - 1.25 * a), -1.0, z) * CFrame.Angles(wheelSpin, 0, 0) end,
-			})
-			add(mk("WheelHub", Vector3.new(1.0, 1.1, 1.1), C.silver, MET, 0, CYL), CFrame.new(sx * 4.77, -1.0, z), {
-				group = "gear", query = false,
-				fn = function(a) return CFrame.new(sx * (4.77 - 1.25 * a), -1.0, z) * CFrame.Angles(wheelSpin, 0, 0) end,
-			})
-		end
-	end
-
-	-------------------------------------------------- Купол: твёрдые стеклянные панели
-	do
-		local N = 16
-		local dth = 2 * math.pi / N
-		local phis = { math.rad(90), math.rad(62), math.rad(40), math.rad(20) }
-		local function th(k) return (k - 0.5) * dth end
-
-		-- какая дверь занимает ячейку (i — сектор вокруг, j — ряд снизу). 0 и 1 ряд — дверь
-		local function doorOf(i, j)
-			i = i % N
-			if j == 0 or j == 1 then
-				if i == 15 or i == 0 or i == 1 then return "doorR" end
-				if i == 7 or i == 8 or i == 9 then return "doorL" end
-			end
-			return nil
-		end
-
-		for i = 0, N - 1 do
-			for j = 0, 2 do
-				local p00 = P(th(i), phis[j + 1])
-				local p10 = P(th(i + 1), phis[j + 1])
-				local p01 = P(th(i), phis[j + 2])
-				local p11 = P(th(i + 1), phis[j + 2])
-				local center = (p00 + p10 + p01 + p11) / 4
-				local w = math.max((p10 - p00).Magnitude, (p11 - p01).Magnitude) * 1.05
-				local h = math.max((p01 - p00).Magnitude, (p11 - p10).Magnitude) * 1.08
-				local xa = ((p10 - p00) + (p11 - p01)).Unit
-				local za = ((p01 - p00) + (p11 - p10)).Unit
-				local ya = xa:Cross(za).Unit
-				local cf = CFrame.fromMatrix(center, xa, ya)
-				local g = doorOf(i, j)
-				local panel = mk("Glass", Vector3.new(w, 0.25, h), C.glass, GLS, 0.55)
-				panel.Reflectance = 0.08
-				if g then
-					add(panel, cf, { group = g, collide = true, act = (g == "doorL") and actL or actR })
-				else
-					add(panel, cf, { collide = true, pass = true })
-				end
-			end
-		end
-
-		-- крышка купола
-		local topY = DB * math.cos(phis[4])
-		local rx, rz = DA * math.sin(phis[4]), DC * math.sin(phis[4])
-		local cap = mk("GlassCap", Vector3.new(rx * 2.1, 0.25, rz * 2.1), C.glass, GLS, 0.55)
-		add(cap, CFrame.new(0, topY, 0), { collide = true, pass = true })
-
-		-- вертикальные рёбра
-		for k = 0, N - 1 do
-			for j = 0, 2 do
-				local g = doorOf(k - 1, j) or doorOf(k, j)
-				bar(P(th(k), phis[j + 1]), P(th(k), phis[j + 2]), 0.22, C.hull2, nil, g)
-			end
-		end
-		-- кольца: оранжевая LED-лента у основания, рамка над дверью и у крыши
-		for i = 0, N - 1 do
-			bar(P(th(i), phis[1]), P(th(i + 1), phis[1]), 0.3, C.orange, NEON, doorOf(i, 0))
-			bar(P(th(i), phis[3]), P(th(i + 1), phis[3]), 0.22, C.hull2, nil, doorOf(i, 1))
-			bar(P(th(i), phis[4]), P(th(i + 1), phis[4]), 0.22, C.hull2, nil, nil)
-		end
-
-		-- ручки дверей (за них тоже можно тапнуть)
-		for _, d in ipairs({ { "doorR", 1 }, { "doorL", -1 } }) do
-			local g, s = d[1], d[2]
-			local hp = P(0, math.rad(62))
-			local n = Vector3.new(hp.X / (DA * DA), hp.Y / (DB * DB), 0).Unit
-			local hpos = hp + n * 0.38
-			local ang = math.atan2(n.Y, n.X)
-			local cf
-			if s > 0 then
-				cf = CFrame.new(hpos) * CFrame.Angles(0, 0, ang)
-			else
-				cf = CFrame.new(-hpos.X, hpos.Y, hpos.Z) * CFrame.Angles(0, 0, math.pi - ang)
-			end
-			local handle = add(mk("DoorHandle", Vector3.new(0.4, 0.4, 1.7), C.brass, MET), cf,
-				{ group = g, act = (s > 0) and actR or actL })
-			local nm = (s > 0) and "правая" or "левая"
-			addHint(handle, "group", "🚪 Открыть (" .. nm .. ")", "🚪 Закрыть (" .. nm .. ")", g, Vector3.new(0, 1.4, 0))
-		end
-	end
-
-	-------------------------------------------------- Салон: приборная панель, кресла, штурвал
-	B("Dash", 8.0, 1.4, 1.2, 0, 0.7, -3.0, C.hull2, nil, { collide = true })
-	B("Screen", 3.2, 0.05, 0.7, 0, 1.42, -3.0, Color3.fromRGB(34, 52, 60), nil, { query = false })
-	B("DashLed", 7.0, 0.1, 0.06, 0, 1.1, -2.38, C.orange, NEON, { query = false })
-	B("Column", 0.35, 1.8, 0.35, -SEAT_X, 2.1, -2.2, C.black, MET, { query = false })
-
-	local lamp = B("CabinLamp", 0.6, 0.1, 0.6, 0, 7.3, 0, Color3.fromRGB(255, 240, 210), NEON, { query = false })
-	local cl = Instance.new("PointLight")
-	cl.Range = 16
-	cl.Brightness = 0.9
-	cl.Color = Color3.fromRGB(255, 232, 200)
-	cl.Parent = lamp
-
-	for _, s in ipairs({ -1, 1 }) do
-		local act = (s < 0) and actSeatL or actSeatR
-		local x = s * SEAT_X
-		B("SeatBase", 2.2, 1.0, 2.4, x, 0.5, 0.8, C.seat, FAB, { collide = true, act = act })
-		B("SeatCushion", 2.0, 0.4, 2.2, x, 1.2, 0.8, C.cushion, FAB, { act = act })
-		local back = B("SeatBack", 2.2, 2.8, 0.5, x, 2.4, 2.1, C.seat, FAB, { collide = true, act = act })
-		B("Headrest", 1.6, 0.9, 0.5, x, 4.1, 2.0, C.cushion, FAB, { act = act })
-		if s < 0 then
-			addHint(back, "seat", "💺 За руль (пилот)", nil, nil, Vector3.new(0, 3.2, 0))
-		else
-			addHint(back, "seat", "💺 Пассажир (без полёта)", nil, nil, Vector3.new(0, 3.2, 0))
-		end
-	end
-
-	-- штурвал (поворачивается при манёврах)
-	do
-		local H = CFrame.new(-SEAT_X, 3.1, -1.7) * CFrame.Angles(math.rad(-25), 0, 0)
-		groupXf.steer = function(a) return H * CFrame.Angles(0, 0, a) * H:Inverse() end
-		for i = 0, 11 do
-			local t = i / 12 * 2 * math.pi
-			local lcf = CFrame.new(math.cos(t) * 0.85, math.sin(t) * 0.85, 0) * CFrame.Angles(0, 0, t + math.pi / 2)
-			add(mk("WheelRim", Vector3.new(0.5, 0.26, 0.26), C.black, MET), H * lcf, { group = "steer", query = false })
-		end
-		add(mk("Spoke", Vector3.new(1.7, 0.14, 0.14), C.black, MET), H, { group = "steer", query = false })
-		add(mk("Spoke", Vector3.new(1.7, 0.14, 0.14), C.black, MET), H * CFrame.Angles(0, 0, math.pi / 2), { group = "steer", query = false })
-		add(mk("WheelHubC", Vector3.new(0.5, 0.5, 0.2), C.orange, NEON), H, { group = "steer", query = false })
-	end
-
-	-------------------------------------------------- Готово
-	lastCF = root.CFrame
-	ship.Parent = Workspace
-	setLights(true)
-end
-
----------------------------------------------------------------------
--- Интерфейс
----------------------------------------------------------------------
-local function buildGui()
-	gui = Instance.new("ScreenGui")
-	gui.Name = "SaucerXGui"
-	gui.ResetOnSpawn = false
-	gui.DisplayOrder = 50
-	local okp = pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
-	if not okp or not gui.Parent then gui.Parent = lp:WaitForChild("PlayerGui") end
-
-	local function style(b, radius)
-		local cr = Instance.new("UICorner")
-		cr.CornerRadius = UDim.new(0, radius or 10)
-		cr.Parent = b
-		local st = Instance.new("UIStroke")
-		st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-		st.Color = Color3.fromRGB(255, 176, 30)
-		st.Thickness = 1.2
-		st.Transparency = 0.35
-		st.Parent = b
-	end
-
-	local function button(parent, text, w, h, cb)
-		local b = Instance.new("TextButton")
-		b.Size = UDim2.fromOffset(w, h)
-		b.BackgroundColor3 = Color3.fromRGB(16, 20, 30)
-		b.BackgroundTransparency = 0.12
-		b.TextColor3 = Color3.fromRGB(255, 190, 50)
-		b.Font = Enum.Font.GothamBold
-		b.TextSize = 13
-		b.Text = text
-		b.AutoButtonColor = true
-		b.Parent = parent
-		style(b, 10)
-		b.MouseButton1Click:Connect(cb)
-		return b
-	end
-
-	local col = Instance.new("Frame")
-	col.BackgroundTransparency = 1
-	col.AutomaticSize = Enum.AutomaticSize.XY
-	col.Size = UDim2.fromOffset(0, 0)
-	col.Position = UDim2.new(0, 10, 0.18, 0)
-	col.Parent = gui
-	local lay = Instance.new("UIListLayout")
-	lay.Padding = UDim.new(0, 6)
-	lay.SortOrder = Enum.SortOrder.LayoutOrder
-	lay.Parent = col
-
-	-- главная кнопка 🛸
-	local main = button(col, "🛸", 54, 54, function()
-		if not ship then
-			ui.create()
-		else
-			ui.collapsed = not ui.collapsed
-			refreshUI()
-		end
-	end)
-	main.TextSize = 26
-	main.LayoutOrder = 1
-	ui.main = main
-
-	local panel = Instance.new("Frame")
-	panel.BackgroundTransparency = 1
-	panel.AutomaticSize = Enum.AutomaticSize.XY
-	panel.Size = UDim2.fromOffset(0, 0)
-	panel.LayoutOrder = 2
-	panel.Visible = false
-	panel.Parent = col
-	local pl = Instance.new("UIListLayout")
-	pl.Padding = UDim.new(0, 6)
-	pl.SortOrder = Enum.SortOrder.LayoutOrder
-	pl.Parent = panel
-	ui.panel = panel
-
-	statusLabel = Instance.new("TextLabel")
-	statusLabel.Size = UDim2.fromOffset(200, 48)
-	statusLabel.BackgroundColor3 = Color3.fromRGB(13, 17, 25)
-	statusLabel.BackgroundTransparency = 0.15
-	statusLabel.TextColor3 = Color3.fromRGB(235, 240, 250)
-	statusLabel.Font = Enum.Font.Gotham
-	statusLabel.TextSize = 12
-	statusLabel.TextWrapped = true
-	statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-	statusLabel.TextYAlignment = Enum.TextYAlignment.Top
-	statusLabel.Text = lastMsg
-	statusLabel.LayoutOrder = 1
-	statusLabel.Parent = panel
-	style(statusLabel, 8)
-	local pad = Instance.new("UIPadding")
-	pad.PaddingLeft = UDim.new(0, 6)
-	pad.PaddingTop = UDim.new(0, 4)
-	pad.PaddingRight = UDim.new(0, 6)
-	pad.Parent = statusLabel
-
-	hudLabel = Instance.new("TextLabel")
-	hudLabel.Size = UDim2.fromOffset(200, 22)
-	hudLabel.BackgroundColor3 = Color3.fromRGB(13, 17, 25)
-	hudLabel.BackgroundTransparency = 0.25
-	hudLabel.TextColor3 = Color3.fromRGB(110, 230, 255)
-	hudLabel.Font = Enum.Font.GothamBold
-	hudLabel.TextSize = 12
-	hudLabel.Text = "⚡ 0    ↑ 0"
-	hudLabel.LayoutOrder = 2
-	hudLabel.Parent = panel
-	style(hudLabel, 8)
-
-	local grid = Instance.new("Frame")
-	grid.BackgroundTransparency = 1
-	grid.Size = UDim2.fromOffset(200, 0)
-	grid.AutomaticSize = Enum.AutomaticSize.Y
-	grid.LayoutOrder = 3
-	grid.Parent = panel
-	local gl = Instance.new("UIGridLayout")
-	gl.CellSize = UDim2.fromOffset(97, 30)
-	gl.CellPadding = UDim2.fromOffset(6, 6)
-	gl.SortOrder = Enum.SortOrder.LayoutOrder
-	gl.Parent = grid
-
-	ui.btnLights = button(grid, "💡 Свет (L)", 97, 30, function() setLights(not state.lights); refreshUI() end)
-	ui.btnGear = button(grid, "⚙ Колёса (B)", 97, 30, function() ui.toggleGear() end)
-	ui.btnView = button(grid, "👁 Вид (V)", 97, 30, function() setFirstPerson(not state.fp); refreshUI() end)
-	ui.btnSeat = button(grid, "💺 Сесть (G)", 97, 30, function() ui.seatToggle() end)
-	ui.btnRemove = button(grid, "✖ Убрать", 97, 30, function() destroyShip() end)
-	for i, b in ipairs({ ui.btnLights, ui.btnGear, ui.btnView, ui.btnSeat, ui.btnRemove }) do b.LayoutOrder = i end
-
-	exitBtn = button(gui, "🚪 Выйти (G)", 150, 44, function() exitShip() end)
-	exitBtn.AnchorPoint = Vector2.new(0.5, 0)
-	exitBtn.Position = UDim2.new(0.5, 0, 0, 64)
-	exitBtn.TextSize = 15
-	exitBtn.Visible = false
-end
-
-refreshUI = function()
-	local has = ship ~= nil
-	if ui.panel then ui.panel.Visible = has and not ui.collapsed end
-	if exitBtn then exitBtn.Visible = has and state.seated end
-	if statusLabel then statusLabel.Text = lastMsg end
-	if ui.btnSeat then ui.btnSeat.Text = state.seated and "🚪 Выйти (G)" or "💺 Сесть (G)" end
-	if ui.btnLights then ui.btnLights.Text = state.lights and "💡 Свет: вкл" or "💡 Свет: выкл" end
-	if ui.btnView then ui.btnView.Text = state.fp and "👁 Из кабины" or "👁 Вид (V)" end
-	for _, h in ipairs(hints) do
-		if h.kind == "group" then
-			h.lb.Text = state[h.group] and h.b or h.a
-		end
-	end
-end
-
----------------------------------------------------------------------
--- Огни, пламя, вид
----------------------------------------------------------------------
-setLights = function(on)
-	state.lights = on
-	for _, l in ipairs(lightList) do l.Enabled = on end
-	for _, lens in ipairs(lensList) do
-		lens.Material = on and Enum.Material.Neon or Enum.Material.SmoothPlastic
-		lens.Color = on and C.lens or Color3.fromRGB(150, 150, 140)
-	end
-end
-
-local function setFlames(p)
-	for _, f in ipairs(flames) do
-		f.pe.Rate = p * 90
-		f.pe.Enabled = p > 0.03
-		f.light.Brightness = p * 3
-		f.light.Enabled = p > 0.03
-	end
-end
-
-setFirstPerson = function(on)
-	state.fp = on
-	pcall(function()
-		lp.CameraMode = on and Enum.CameraMode.LockFirstPerson or Enum.CameraMode.Classic
-	end)
-end
-
----------------------------------------------------------------------
--- Посадка / выход
----------------------------------------------------------------------
-local function insideCabin(r)
-	if not (root and root.Parent) then return false end
-	local p = root.CFrame:PointToObjectSpace(r.Position)
-	return math.abs(p.X) < 4.6 and math.abs(p.Z) < 7 and p.Y > -1 and p.Y < 9
-end
-
-enterShip = function(side)
-	if not ship then return end
-	local c, h, r = getChar()
-	if not (h and r) or h.Health <= 0 then return end
-	if not state.seated then
-		local cc = {}
-		for _, p in ipairs(c:GetDescendants()) do
-			if p:IsA("BasePart") then cc[p] = p.CanCollide end
-		end
-		saved = { ws = h.WalkSpeed, jp = h.JumpPower, jh = h.JumpHeight, ar = h.AutoRotate, cc = cc }
-	end
-	state.seated = true
-	seatSide = side
-	state.pilot = (side == -1)
-	h.WalkSpeed = 0
-	h.JumpPower = 0
-	h.JumpHeight = 0
-	h.AutoRotate = false
-	pcall(function() h:SetStateEnabled(Enum.HumanoidStateType.Jumping, false) end)
-	h.Sit = true
-	vel = Vector3.zero
-	-- при посадке двери закрываются
-	if state.doorL then setGroup("doorL", false) end
-	if state.doorR then setGroup("doorR", false) end
-	if state.pilot then
-		say("Ты за рулём. Джойстик / WASD — лететь, камера задаёт направление.")
-	else
-		say("Пассажирское место: ты просто сидишь, лететь отсюда нельзя. Хочешь управлять — тапни на левое кресло.")
-	end
-	refreshUI()
-end
-
-exitShip = function(noTeleport)
-	if not state.seated then return end
-	state.seated = false
-	state.pilot = false
-	local c, h, r = getChar()
-	if h and saved then
-		h.WalkSpeed = saved.ws
-		h.JumpPower = saved.jp
-		h.JumpHeight = saved.jh
-		h.AutoRotate = saved.ar
-		h.Sit = false
-		pcall(function() h:SetStateEnabled(Enum.HumanoidStateType.Jumping, true) end)
-	end
-	if saved and saved.cc then
-		for p, v in pairs(saved.cc) do
-			if p and p.Parent then p.CanCollide = v end
-		end
-	end
-	saved = nil
-	shake = 0
-	if h then h.CameraOffset = Vector3.zero end
-	if r and ship and root and root.Parent and not noTeleport then
-		local up = 3.4
-		if h then up = math.max(3.4, h.HipHeight + r.Size.Y / 2 + 0.7) end
-		r.CFrame = root.CFrame * CFrame.new(0, up, 0.6)
-		r.AssemblyLinearVelocity = Vector3.zero
-		r.AssemblyAngularVelocity = Vector3.zero
-	end
-	if h then pcall(function() h:ChangeState(Enum.HumanoidStateType.GettingUp) end) end
-	if ship and curAlt < 2.5 then
-		setGroup("doorL", true)
-		setGroup("doorR", true)
-		say("Ты вышел. Двери открыты — нажми на дверь, чтобы закрыть.")
-	else
-		say("Ты встал в салоне. Тарелка в воздухе — двери закрыты.")
-	end
-	refreshUI()
-end
-
-local function tryEnter(side)
-	if not ship then say("Сначала создай тарелку (кнопка 🛸)"); return end
-	local c, h, r = getChar()
-	if not (h and r) or h.Health <= 0 then return end
-	if state.seated and seatSide == side then return end
-	if not state.seated then
-		if (r.Position - root.Position).Magnitude > 45 then
-			say("Подойди ближе к тарелке")
-			refreshUI()
-			return
-		end
-		if not insideCabin(r) and alpha.doorL < 0.9 and alpha.doorR < 0.9 then
-			say("Сначала открой дверь — тапни на неё, потом зайди внутрь.")
-			refreshUI()
-			return
-		end
-	end
-	enterShip(side)
-end
-
-ui.seatToggle = function()
-	if state.seated then exitShip() else tryEnter(-1) end
-end
-
-ui.toggleGear = function()
-	if not ship then return end
-	if curAlt < 0.8 then
-		say("Колёса нельзя убрать, пока стоишь на земле")
-		return
-	end
-	state.gearAuto = false
-	setGroup("gear", not state.gear)
-	say(state.gear and "Колёса убраны" or "Колёса выпущены")
-	refreshUI()
-end
-
----------------------------------------------------------------------
--- Создание / удаление
----------------------------------------------------------------------
-ui.create = function()
-	if ship then return end
-	local c, h, r = getChar()
-	if not r then say("Персонаж не найден"); return end
-	local look = r.CFrame.LookVector * Vector3.new(1, 0, 1)
-	if look.Magnitude < 0.1 then look = Vector3.new(0, 0, -1) end
-	look = look.Unit
-	local origin = r.Position + look * 26
-	local gy = groundY(Vector3.new(origin.X, r.Position.Y + 30, origin.Z), { c }) or (r.Position.Y - 3)
-	pos = Vector3.new(origin.X, gy + REST_DOWN, origin.Z)
-	local toPlayer = Vector3.new(r.Position.X - pos.X, 0, r.Position.Z - pos.Z)
-	local dirv = (toPlayer.Magnitude > 0.1) and toPlayer.Unit or -look
-	yaw = math.atan2(-dirv.X, -dirv.Z)   -- нос тарелки смотрит на игрока
-	pitch, roll, vel, yawRate = 0, 0, Vector3.zero, 0
-	flamePower, lastFlame = 0, -1
-	exclTimer = 0
-	state.gear, state.gearAuto = false, true
-	ui.collapsed = false
-	buildShip(CFrame.new(pos) * CFrame.Angles(0, yaw, 0))
-	say("Тарелка готова. Тапни на дверь — откроется. Зайди и тапни на левое кресло (пилот).")
-	refreshUI()
-end
-
-destroyShip = function()
-	if state.seated then exitShip(true) end
-	setFirstPerson(false)
-	for _, g in ipairs(GROUPS) do
-		gen[g] = gen[g] + 1
-		alpha[g] = 0
-		state[g] = false
-	end
-	if ship then pcall(function() ship:Destroy() end) end
-	ship, root = nil, nil
-	clickActs, passThrough, hints = {}, {}, {}
-	lightList, lensList, flames = {}, {}, {}
-	vel = Vector3.zero
-	say("Тарелка убрана. Нажми 🛸 чтобы создать")
-	refreshUI()
-end
-
----------------------------------------------------------------------
--- Нажатия на детали (тап по двери / капоту / багажнику / креслу / фаре)
----------------------------------------------------------------------
-local GROUP_TEXT = {
-	doorL = { "Левая дверь открыта", "Левая дверь закрыта" },
-	doorR = { "Правая дверь открыта", "Правая дверь закрыта" },
-	hood  = { "Капот открыт", "Капот закрыт" },
-	trunk = { "Багажник открыт", "Багажник закрыт" },
-}
-
-local function pickAct(sp)
-	local cam = Workspace.CurrentCamera
-	if not cam or not ship then return nil end
-	local ray = cam:ScreenPointToRay(sp.X, sp.Y)
-	local ex = { lp.Character }
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	for _ = 1, 14 do
-		params.FilterDescendantsInstances = ex
-		local res = Workspace:Raycast(ray.Origin, ray.Direction * 400, params)
-		if not res then return nil end
-		local part = res.Instance
-		local act = clickActs[part]
-		if act then return act end
-		if passThrough[part] then
-			ex[#ex + 1] = part      -- стекло: нажатие проходит насквозь к двери / креслу
-		else
-			return nil
-		end
-	end
-	return nil
-end
-
-local function handleTap(sp)
-	local act = pickAct(sp)
-	if not act then return end
-	if act.kind == "group" then
-		setGroup(act.name, not state[act.name])
-		say(GROUP_TEXT[act.name][state[act.name] and 1 or 2])
-	elseif act.kind == "seat" then
-		tryEnter(act.side)
-	elseif act.kind == "lights" then
-		setLights(not state.lights)
-		say(state.lights and "Фары включены" or "Фары выключены")
-	end
-	refreshUI()
-end
-
-local downs = {}
-connect(UIS.InputBegan, function(input, gpe)
-	local t = input.UserInputType
-	if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
-		if not gpe then
-			local key = (t == Enum.UserInputType.Touch) and input or "mouse"
-			downs[key] = { pos = Vector2.new(input.Position.X, input.Position.Y), t = os.clock() }
-		end
-		return
-	end
-	if gpe or t ~= Enum.UserInputType.Keyboard then return end
-	local k = input.KeyCode
-	if k == Enum.KeyCode.G then
-		if ship then ui.seatToggle() end
-	elseif k == Enum.KeyCode.L then
-		if ship then setLights(not state.lights); refreshUI() end
-	elseif k == Enum.KeyCode.V then
-		if ship then setFirstPerson(not state.fp); refreshUI() end
-	elseif k == Enum.KeyCode.B then
-		ui.toggleGear()
-	end
+-- ВКЛАДКА: АВТОПИЛОТ
+UI.auto = toggle(pAuto, "Автопилот", false, function(v) setAuto(v) end)
+caption(pAuto, "Режим")
+chips(pAuto, MODES, S.mode, function(id)
+  S.mode = id; S.wTarget = nil
+  local r = root()
+  if id == "orbit" then S.orbitCenter = S.waypoint or (r and r.Position) end
+  if S.auto then notify("Автопилот: " .. MODE_NAME[id]) else notify("Режим: " .. MODE_NAME[id]) end
+end)
+stepper(pAuto, "Радиус орбиты", 30, 500, 10, S.orbitR, function(v) S.orbitR = v end)
+button(pAuto, "Сохранить точку здесь", C.panel, C.text, function()
+  local r = root()
+  if r then
+    S.waypoint = r.Position
+    if S.mode == "orbit" then S.orbitCenter = r.Position end
+    notify("Точка сохранена")
+  end
+end)
+button(pAuto, "Лететь к точке сейчас", C.panel, C.acc, function()
+  if not S.waypoint then notify("Сначала сохрани точку"); return end
+  S.mode = "point"; setAuto(true)
 end)
 
-connect(UIS.InputEnded, function(input)
-	local t = input.UserInputType
-	if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
-	local key = (t == Enum.UserInputType.Touch) and input or "mouse"
-	local d = downs[key]
-	if not d then return end
-	downs[key] = nil
-	if not ship then return end
-	local p = Vector2.new(input.Position.X, input.Position.Y)
-	if (p - d.pos).Magnitude < 16 and (os.clock() - d.t) < 0.6 then
-		handleTap(p)
-	end
+-- ВКЛАДКА: ПОРТАЛ
+caption(pPortal, "Вселенная")
+local uniOpts = {}
+for i, u in ipairs(UNIVERSES) do uniOpts[i] = { i, u.name } end
+local worldBox, worldOrder
+local buildWorlds
+local function updSel()
+  local u = UNIVERSES[S.uni]
+  UI.sel.Text = u.name .. "  ›  " .. u.worlds[S.wor].name
+end
+local uniBox, uniSel
+uniBox, uniSel = chips(pPortal, uniOpts, S.uni, function(id) S.uni = id; S.wor = 1; buildWorlds(); updSel() end)
+caption(pPortal, "Мир")
+buildWorlds = function()
+  if worldBox then worldBox:Destroy() end
+  local opts = {}
+  for i, w in ipairs(UNIVERSES[S.uni].worlds) do opts[i] = { i, w.name } end
+  worldBox = chips(pPortal, opts, S.wor, function(id) S.wor = id; updSel() end)
+  if worldOrder then worldBox.LayoutOrder = worldOrder else worldOrder = worldBox.LayoutOrder end
+end
+buildWorlds()
+UI.sel = new("TextLabel", { Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1, Text = "", Font = Enum.Font.GothamBold, TextSize = 11,
+  TextColor3 = C.acc, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = nextOrder() }, pPortal)
+updSel()
+button(pPortal, "ОТКРЫТЬ ПОРТАЛ", C.acc, C.dark, function() openPortal(S.uni, S.wor) end, 30)
+button(pPortal, "Случайный мир", C.panel, C.text, function()
+  S.uni = math.random(1, #UNIVERSES)
+  S.wor = math.random(1, #UNIVERSES[S.uni].worlds)
+  uniSel(S.uni); buildWorlds(); updSel()
+  openPortal(S.uni, S.wor)
+end)
+do
+  local row = new("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, LayoutOrder = nextOrder() }, pPortal)
+  new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5) }, row)
+  local function half(text, cb)
+    local b = new("TextButton", { Size = UDim2.new(0.5, -3, 1, 0), Text = text, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text,
+      BackgroundColor3 = C.panel, BorderSizePixel = 0 }, row)
+    corner(b, 6)
+    b.MouseButton1Click:Connect(cb)
+  end
+  half("Закрыть", function() closeHomePortals(); notify("Портал закрывается") end)
+  half("Домой", function()
+    if inMap then returnHome() else closeHomePortals(); notify("Ты уже дома") end
+  end)
+end
+
+showPage(1)
+
+-- закрытие / скрытие
+local function cleanup()
+  for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+  if S.fly then pcall(function() setFly(false) end) end
+  for _, p in ipairs(portals) do destroyPortal(p) end
+  if mapObj then pcall(function() mapObj.folder:Destroy() end) end
+  restoreLighting()
+  destroySaucer()
+  pcall(function() gui:Destroy() end)
+  pcall(function() flashGui:Destroy() end)
+  env.SAUCERX_CLEANUP = nil
+end
+env.SAUCERX_CLEANUP = cleanup
+btnClose.MouseButton1Click:Connect(cleanup)
+
+---------------------------------------------------------------- КЛАВИШИ
+bind(UIS.InputBegan, function(i, gp)
+  if i.KeyCode == Enum.KeyCode.RightControl then
+    if win.Visible then orb.Position = win.Position; win.Visible = false; orb.Visible = true
+    else orb.Visible = false; win.Position = orb.Position; win.Visible = true end
+    return
+  end
+  if gp then return end
+  if i.KeyCode == Enum.KeyCode.Space or i.KeyCode == Enum.KeyCode.E then keyUp = true
+  elseif i.KeyCode == Enum.KeyCode.LeftControl or i.KeyCode == Enum.KeyCode.Q then keyDown = true
+  elseif i.KeyCode == Enum.KeyCode.LeftShift then keyBoost = true end
+end)
+bind(UIS.InputEnded, function(i)
+  if i.KeyCode == Enum.KeyCode.Space or i.KeyCode == Enum.KeyCode.E then keyUp = false
+  elseif i.KeyCode == Enum.KeyCode.LeftControl or i.KeyCode == Enum.KeyCode.Q then keyDown = false
+  elseif i.KeyCode == Enum.KeyCode.LeftShift then keyBoost = false end
 end)
 
-connect(UIS.JumpRequest, function() jumpT = os.clock() end)
-
----------------------------------------------------------------------
--- Главный цикл
----------------------------------------------------------------------
----------------------------------------------------------------------
--- Столкновения: тарелка упирается в стены и препятствия, а не пролетает сквозь них
----------------------------------------------------------------------
-local CRASH_DAMAGE = 0      -- урон персонажу от сильного удара (0 = без урона, например 30 = ощутимо)
-local HIT_MARGIN = 0.12
-
-local hasBlockcast = pcall(function() return Workspace.Blockcast end)
-local castParams = RaycastParams.new()
-castParams.FilterType = Enum.RaycastFilterType.Exclude
-castParams.IgnoreWater = true
-pcall(function() castParams.RespectCanCollide = true end)
-local overlapParams = OverlapParams.new()
-overlapParams.FilterType = Enum.RaycastFilterType.Exclude
-pcall(function() overlapParams.RespectCanCollide = true end)
-
--- форма тарелки для проверки: низкий длинный корпус + узкий купол сверху
-local BOXES = {
-	{ off = CFrame.new(0, 0.5, 0), size = Vector3.new(9.2, 3, 23) },
-	{ off = CFrame.new(0, 5.0, 0), size = Vector3.new(8.6, 6, 12.6) },
-}
-
-local function refreshExclude()
-	local t = { ship }
-	for _, pl in ipairs(Players:GetPlayers()) do
-		if pl.Character then t[#t + 1] = pl.Character end
-	end
-	excl = t
-	castParams.FilterDescendantsInstances = t
-	overlapParams.FilterDescendantsInstances = t
-end
-
--- протянуть блок по направлению dir, вернуть первое препятствие
-local function sweepBox(base, boxOff, size, dir)
-	local from = base * boxOff
-	if hasBlockcast then
-		local ok, res = pcall(function() return Workspace:Blockcast(from, size, dir, castParams) end)
-		if ok then return res end
-	end
-	-- запасной вариант: лучи из углов и середин блока
-	local best
-	local hx, hy, hz = size.X / 2, size.Y / 2, size.Z / 2
-	for _, sx in ipairs({ -1, 0, 1 }) do
-		for _, sy in ipairs({ -1, 1 }) do
-			for _, sz in ipairs({ -1, 0, 1 }) do
-				local o = (from * CFrame.new(sx * hx, sy * hy, sz * hz)).Position
-				local r = Workspace:Raycast(o, dir, castParams)
-				if r and (not best or r.Distance < best.Distance) then best = r end
-			end
-		end
-	end
-	return best
-end
-
--- последствия удара: тряска, толчок корпуса, сообщение, (по желанию) урон
-local function onImpact(impact, n, h)
-	local floorHit = n.Y > 0.7
-	if impact < (floorHit and 25 or 8) then return end
-	shake = math.max(shake, math.min(impact / 60, 1))
-	local lv = lastCF:VectorToObjectSpace(n)
-	local kick = math.min(impact / 70, 1) * 0.25
-	pitch = pitch + lv.Z * kick
-	roll = roll - lv.X * kick
-	if impact > 14 then say("💥 Удар!") end
-	if CRASH_DAMAGE > 0 and state.seated and h and impact > 30 then
-		h.Health = h.Health - CRASH_DAMAGE * math.min((impact - 30) / 40, 1)
-	end
-end
-
--- сдвинуть тарелку; при столкновении остановиться, скользнуть вдоль стены и отскочить
-local function moveWithCollision(p, v, dt, yawv, h)
-	local d = v * dt
-	local rot = CFrame.Angles(0, yawv, 0)
-	for _ = 1, 3 do
-		if d.Magnitude < 1e-4 then break end
-		local base = CFrame.new(p) * rot
-		local hit, hitDist
-		for _, bx in ipairs(BOXES) do
-			local res = sweepBox(base, bx.off, bx.size, d)
-			if res and (not hit or res.Distance < hitDist) then hit, hitDist = res, res.Distance end
-		end
-		if not hit then
-			p = p + d
-			break
-		end
-		if hitDist < 0.02 then
-			-- если мы уже внутри чего-то, даём выбраться, а не замираем навсегда
-			local inside = false
-			for _, bx in ipairs(BOXES) do
-				local parts = Workspace:GetPartBoundsInBox(base * bx.off, bx.size, overlapParams)
-				if #parts > 0 then inside = true; break end
-			end
-			if inside then
-				p = p + d
-				break
-			end
-		end
-		local n = hit.Normal
-		local dir = d.Unit
-		local adv = math.max(hitDist - HIT_MARGIN, 0)
-		p = p + dir * adv
-		local vn = v:Dot(n)
-		if vn < 0 then
-			local impact = -vn
-			v = v - n * vn                       -- скользим вдоль поверхности
-			onImpact(impact, n, h)
-			if impact > 12 and n.Y < 0.7 then
-				v = v + n * impact * 0.3         -- отскок от стены
-			end
-		end
-		local rem = d - dir * adv
-		d = rem - n * rem:Dot(n)
-	end
-	return p, v
-end
-
-local function update(dt)
-	if not ship or not root or not root.Parent then return end
-	if dt > 0.05 then dt = 0.05 end
-	if dt <= 0 then return end
-
-	local c, h, r = getChar()
-	if state.seated and (not h or not r or h.Health <= 0) then exitShip(true) end
-
-	local cam = Workspace.CurrentCamera
-	-- лететь может только пилот (левое кресло); пассажир просто сидит
-	local flying = state.seated and state.pilot
-	local target = Vector3.zero
-	local active = false
-
-	if flying and cam then
-		local typing = UIS:GetFocusedTextBox() ~= nil
-		local mv = getMove()
-		local fwd, str = -mv.Z, mv.X
-		local upIn = 0
-		if not typing then
-			if UIS:IsKeyDown(Enum.KeyCode.Space) then upIn = upIn + 1 end
-			if UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.Q) then upIn = upIn - 1 end
-		end
-		if (os.clock() - jumpT) < 0.25 or (h and h.Jump) then upIn = math.max(upIn, 1) end
-		local cl, cr = cam.CFrame.LookVector, cam.CFrame.RightVector
-		local wish = cl * fwd + cr * str + Vector3.new(0, upIn, 0)
-		if wish.Magnitude > 1 then wish = wish.Unit end
-		active = wish.Magnitude > 0.05
-		local boost = 1
-		if not typing and (UIS:IsKeyDown(Enum.KeyCode.LeftShift) or UIS:IsKeyDown(Enum.KeyCode.RightShift)) then boost = 2 end
-		target = wish * speed * boost
-		local hl = Vector3.new(cl.X, 0, cl.Z)
-		if hl.Magnitude > 0.2 then camYaw = math.atan2(-hl.X, -hl.Z) end
-	end
-
-	vel = vel:Lerp(target, 1 - math.exp(-dt * (flying and 2.2 or 3)))
-	if not flying and vel.Magnitude < 0.02 then vel = Vector3.zero end
-	exclTimer = exclTimer - dt
-	if exclTimer <= 0 then
-		exclTimer = 0.5
-		refreshExclude()
-	end
-	if vel.Magnitude > 0.01 then
-		pos, vel = moveWithCollision(pos, vel, dt, yaw, h)
-	end
-
-	-- земля под тарелкой
-	local gy = groundY(Vector3.new(pos.X, pos.Y + 3, pos.Z), excl)
-	local rest = REST_DOWN + (REST_UP - REST_DOWN) * alpha.gear
-	local alt = 999
-	if gy then
-		local minY = gy + rest
-		-- смотрим землю ещё спереди, сзади и по бокам: тарелка плавно едет по склонам,
-		-- а высокие ступени и стены (выше ~2.5) считаются препятствием
-		local fh = Vector3.new(-math.sin(yaw), 0, -math.cos(yaw))
-		local rh = Vector3.new(math.cos(yaw), 0, -math.sin(yaw))
-		for _, off in ipairs({ fh * 9, -fh * 9, rh * 3.8, -rh * 3.8 }) do
-			local g2 = groundY(Vector3.new(pos.X + off.X, pos.Y + 3, pos.Z + off.Z), excl)
-			if g2 and (g2 - gy) <= 2.5 and (g2 + rest) > minY then minY = g2 + rest end
-		end
-		alt = pos.Y - minY
-		if alt < 0 then
-			pos = Vector3.new(pos.X, minY, pos.Z)
-			alt = 0
-			if vel.Y < 0 then vel = Vector3.new(vel.X, 0, vel.Z) end
-		end
-	end
-	curAlt = alt
-
-	-- колёса: сами убираются в полёте и выпускаются у земли
-	if alt < 0.6 then
-		state.gearAuto = true
-		if state.gear then setGroup("gear", false) end
-	elseif state.gearAuto and flying then
-		local want = alt > 7
-		if want ~= state.gear then setGroup("gear", want) end
-	end
-
-	-- поворот носом в сторону камеры
-	local oldYaw = yaw
-	if flying and active then
-		local d = (camYaw - yaw + math.pi) % (2 * math.pi) - math.pi
-		yaw = yaw + d * (1 - math.exp(-dt * 2.6))
-	end
-	yawRate = (yaw - oldYaw) / dt
-
-	local fwdH = Vector3.new(-math.sin(yaw), 0, -math.cos(yaw))
-	local rightH = Vector3.new(math.cos(yaw), 0, -math.sin(yaw))
-	local fv = vel:Dot(fwdH) / (speed * 2)
-	local sv = vel:Dot(rightH) / (speed * 2)
-	local tp = -fv * 0.45 + (vel.Y / (speed * 2)) * 0.3
-	local tr = math.clamp(yawRate * 0.15, -0.5, 0.5) - sv * 0.35
-	local k = 1 - math.exp(-dt * 4)
-	pitch = pitch + (tp - pitch) * k
-	roll = roll + (tr - roll) * k
-
-	-- лёгкое покачивание в воздухе
-	local bob = 0
-	if alt > 0.5 then bob = math.sin(os.clock() * 1.7) * 0.12 * math.min(alt / 3, 1) end
-
-	local cf = CFrame.new(pos + Vector3.new(0, bob, 0)) * CFrame.Angles(0, yaw, 0) * CFrame.Angles(pitch, 0, roll)
-	if (cf.Position - lastCF.Position).Magnitude > 0.003
-		or (cf.LookVector - lastCF.LookVector).Magnitude > 0.0008
-		or (cf.RightVector - lastCF.RightVector).Magnitude > 0.0008 then
-		root.CFrame = cf
-		lastCF = cf
-	end
-
-	-- персонаж сидит в своём кресле и едет вместе с тарелкой
-	if state.seated and r then
-		r.CFrame = root.CFrame * CFrame.new(seatSide * SEAT_X, SEAT_TOP + SIT_OFF, 0.8)
-		r.AssemblyLinearVelocity = Vector3.zero
-		r.AssemblyAngularVelocity = Vector3.zero
-		if h and not h.Sit then h.Sit = true end
-	end
-
-	-- вращение колёс по земле
-	if alt < 0.6 and alpha.gear < 0.5 then
-		wheelSpin = wheelSpin - vel:Dot(fwdH) * dt / 1.0
-	end
-	if math.abs(wheelSpin - lastSpin) > 0.05 then
-		lastSpin = wheelSpin
-		applyAlpha("gear", alpha.gear)
-	end
-
-	-- штурвал
-	local st = 0
-	if flying then st = math.clamp(yawRate * 0.8, -1.2, 1.2) end
-	steerAng = steerAng + (st - steerAng) * (1 - math.exp(-dt * 6))
-	if math.abs(steerAng - lastSteer) > 0.02 then
-		lastSteer = steerAng
-		applySteer(steerAng)
-	end
-
-	-- тряска камеры после удара
-	if h then
-		if shake > 0.01 then
-			h.CameraOffset = Vector3.new(math.random() - 0.5, math.random() - 0.5, 0) * shake * 1.4
-			shake = shake * math.exp(-dt * 5)
-			shakeOn = true
-		elseif shakeOn then
-			h.CameraOffset = Vector3.zero
-			shakeOn = false
-			shake = 0
-		end
-	end
-
-	-- HUD
-	hudTimer = hudTimer + dt
-	if hudTimer > 0.15 then
-		hudTimer = 0
-		if hudLabel then
-			hudLabel.Text = string.format("⚡ %d    ↑ %d", math.floor(vel.Magnitude + 0.5), math.floor(math.min(alt, 9999) + 0.5))
-		end
-	end
-end
-
--- пока персонаж сидит, он не сталкивается с тарелкой
-connect(RunService.Stepped, function()
-	if state.seated and saved and saved.cc then
-		for p in pairs(saved.cc) do
-			if p and p.Parent then p.CanCollide = false end
-		end
-	end
+-- респавн
+bind(lp.CharacterAdded, function()
+  S.fly = false; S.auto = false
+  if UI.fly then UI.fly.set(false) end
+  if UI.auto then UI.auto.set(false) end
+  destroySaucer()
+  for _, p in ipairs(portals) do destroyPortal(p) end
+  table.clear(portals)
+  if mapObj then mapObj.folder:Destroy(); mapObj = nil end
+  restoreLighting()
+  inMap, busy = false, false
+  vel = Vector3.zero; pushUntil = 0
+  if flash then flash.BackgroundTransparency = 1 end
 end)
 
-connect(lp.CharacterAdded, function()
-	if state.seated then
-		state.seated = false
-		state.pilot = false
-		saved = nil
-		refreshUI()
-	end
+-- без коллизий пока летим
+bind(RunService.Stepped, function()
+  if S.fly and lp.Character then
+    for _, p in ipairs(lp.Character:GetDescendants()) do
+      if p:IsA("BasePart") then p.CanCollide = false end
+    end
+  end
 end)
 
-pcall(function() RunService:UnbindFromRenderStep("SaucerX_Update") end)
-RunService:BindToRenderStep("SaucerX_Update", Enum.RenderPriority.Camera.Value - 1, update)
+---------------------------------------------------------------- ГЛАВНЫЙ ЦИКЛ
+local t0 = os.clock()
+bind(RunService.RenderStepped, function(dt)
+  local t = os.clock() - t0
+  for i = #portals, 1, -1 do
+    local p = portals[i]
+    if not p.dead then updatePortal(p, t, dt) end
+    if p.dead then table.remove(portals, i) end
+  end
+  if mapObj then
+    for _, s in ipairs(mapObj.spin) do s.part.CFrame = s.part.CFrame * CFrame.Angles(0, s.rate * dt, 0) end
+  end
+  if ringWeld and ringWeld.Parent then ringWeld.C0 = CFrame.new(0, -2.6, 0) * CFrame.Angles(0, t * 2.5, 0) end
+  if not S.fly then return end
 
-buildGui()
-refreshUI()
+  local r, h = root(), hum()
+  if not r or not h then return end
+  if not h.PlatformStand then h.PlatformStand = true end
 
-env.__SaucerX = function()
-	pcall(function() RunService:UnbindFromRenderStep("SaucerX_Update") end)
-	pcall(destroyShip)
-	for _, cn in ipairs(connections) do pcall(function() cn:Disconnect() end) end
-	if gui then pcall(function() gui:Destroy() end) end
-	env.__SaucerX = nil
-end
+  local now = os.clock()
+  if now < pushUntil then
+    local k = (pushUntil - now) / PUSH_T
+    vel = pushDir * PUSH_SPEED * (0.25 + 0.75 * k)
+  else
+    local dir, mul
+    if S.auto then dir, mul = autoDir(r.Position) else dir, mul = manualDir(), 1 end
+    local spd = S.speed * ((S.turbo or keyBoost) and 2 or 1) * (mul or 1)
+    vel = vel:Lerp(dir * spd, math.clamp(dt * 3.5, 0, 1))
+  end
+
+  local pos = r.Position + vel * dt
+  local flatV = Vector3.new(vel.X, 0, vel.Z)
+  if flatV.Magnitude > 6 then
+    heading = lerpAngle(heading, math.atan2(-flatV.X, -flatV.Z), dt * 4)
+  end
+  local base = CFrame.new(pos) * CFrame.Angles(0, heading, 0)
+  local lv = base:VectorToObjectSpace(vel)
+  local mx = math.max(S.speed, 1)
+  local pitch = math.clamp(lv.Z / mx, -1, 1) * 0.3
+  local roll = -math.clamp(lv.X / mx, -1, 1) * 0.3
+  r.CFrame = base * CFrame.Angles(pitch, 0, roll)
+  r.AssemblyLinearVelocity = Vector3.zero
+  r.AssemblyAngularVelocity = Vector3.zero
+
+  checkPortals(r)
+end)
+
+notify("SAUCER-X v7 загружен")
