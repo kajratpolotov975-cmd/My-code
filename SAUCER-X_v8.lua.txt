@@ -663,6 +663,86 @@ local domeT = mkToggle(pFly, "Твёрдый купол", false, function(v)
     setStatus(seat and "Купол включён" or "Купол появится в транспорте")
   else destroyDome() setStatus("Купол выключен") end
 end)
+-- ТАРЕЛКА
+local saucer, saucerBtn
+local function despawnSaucer()
+  if saucer then saucer:Destroy() saucer = nil end
+  destroyDome()
+  S.dome = false
+  domeT.set(false)
+  if saucerBtn then saucerBtn.Text = "🛸 Вызвать тарелку" saucerBtn.BackgroundColor3 = C.row end
+end
+local function spawnSaucer()
+  if saucer then despawnSaucer() setStatus("Тарелка убрана") return end
+  local hrp, hum = getHRP(), getHum()
+  if not hrp or not hum then return end
+  local yaw = select(2, hrp.CFrame:ToEulerAnglesYXZ())
+  local base = CFrame.new(hrp.Position + hrp.CFrame.LookVector * 26 + Vector3.new(0, 6, 0)) * CFrame.Angles(0, yaw, 0)
+  local m = Instance.new("Model")
+  m.Name = "SX_Saucer"
+  local function part(cls, shape, size, rel, color, mat, tr, collide)
+    local p = Instance.new(cls)
+    if shape then p.Shape = shape end
+    p.Size = size
+    p.CFrame = base * rel
+    p.Color = color
+    p.Material = mat
+    p.Transparency = tr or 0
+    p.Anchored = false
+    p.CanCollide = collide ~= false
+    p.TopSurface = Enum.SurfaceType.Smooth
+    p.BottomSurface = Enum.SurfaceType.Smooth
+    p.Parent = m
+    return p
+  end
+  local metal = Color3.fromRGB(165, 170, 190)
+  local hull = part("Part", Enum.PartType.Ball, Vector3.new(30, 10, 30), CFrame.new(0, 0, 0), Color3.fromRGB(120, 125, 145), Enum.Material.Metal)
+  part("Part", Enum.PartType.Cylinder, Vector3.new(3, 32, 32), CFrame.new(0, 2, 0) * CFrame.Angles(0, 0, math.pi / 2), metal, Enum.Material.Metal)
+  part("Part", Enum.PartType.Ball, Vector3.new(16, 10, 16), CFrame.new(0, 4, 0), Color3.fromRGB(130, 210, 255), Enum.Material.Glass, 0.5, false)
+  local glow = part("Part", Enum.PartType.Ball, Vector3.new(9, 3, 9), CFrame.new(0, -5, 0), Color3.fromRGB(90, 255, 200), Enum.Material.Neon, 0, false)
+  local light = Instance.new("PointLight")
+  light.Color = Color3.fromRGB(90, 255, 200) light.Range = 30 light.Brightness = 2 light.Parent = glow
+  for k = 0, 11 do
+    local a = k / 12 * math.pi * 2
+    part("Part", Enum.PartType.Block, Vector3.new(3.2, 1.2, 1.2), CFrame.new(math.cos(a) * 15.6, 2, math.sin(a) * 15.6) * CFrame.Angles(0, -(a + math.pi / 2), 0), Color3.fromRGB(255, 120, 220), Enum.Material.Neon, 0, false)
+  end
+  local pilot = part("Seat", nil, Vector3.new(3, 1, 3), CFrame.new(-2.5, 4, 0), Color3.fromRGB(40, 40, 60), Enum.Material.SmoothPlastic)
+  pilot.Name = "PilotSeat"
+  local pass = part("Seat", nil, Vector3.new(3, 1, 3), CFrame.new(2.5, 4, 0), Color3.fromRGB(40, 40, 60), Enum.Material.SmoothPlastic)
+  pass.Name = "PassengerSeat"
+  local stick = part("Part", Enum.PartType.Cylinder, Vector3.new(2, 0.6, 0.6), CFrame.new(-2.5, 5, -2.2) * CFrame.Angles(0, 0, math.pi / 2), Color3.fromRGB(255, 200, 60), Enum.Material.Neon, 0, false)
+  stick.Name = "SteeringStick"
+  m.PrimaryPart = hull
+  m.Parent = Workspace
+  for _, p in ipairs(m:GetChildren()) do
+    if p:IsA("BasePart") and p ~= hull then
+      local w = Instance.new("WeldConstraint")
+      w.Part0 = hull w.Part1 = p w.Parent = p
+    end
+  end
+  saucer = m
+  S.dome = true
+  domeT.set(true)
+  saucerBtn.Text = "🛸 Убрать тарелку"
+  saucerBtn.BackgroundColor3 = C.acc
+  setStatus("Тарелка создана, сажусь...")
+  task.spawn(function()
+    task.wait(0.2)
+    local ch = getChar()
+    local h2 = getHum()
+    if not (ch and h2 and saucer) then return end
+    h2.Sit = false
+    for _ = 1, 3 do
+      ch:PivotTo(pilot.CFrame * CFrame.new(0, 2.5, 0))
+      pcall(function() pilot:Sit(h2) end)
+      task.wait(0.25)
+      if h2.SeatPart == pilot then break end
+    end
+    setStatus(h2.SeatPart == pilot and "Ты пилот тарелки! Жми «Полёт»" or "Не сел — подойди к креслу")
+  end)
+end
+saucerBtn = mkButton(pFly, "🛸 Вызвать тарелку", spawnSaucer, -1)
+
 local markBtn = mkButton(pFly, "📍 Метка (тапни по земле)", function()
   S.armMark = not S.armMark
   setStatus(S.armMark and "Тапни по земле — поставлю метку" or "Отмена метки")
@@ -737,7 +817,8 @@ track(RS.Heartbeat:Connect(function()
   elseif role == "passenger" then roleLbl.Text = "пассажир" roleLbl.TextColor3 = C.bad
   else roleLbl.Text = "пешком" roleLbl.TextColor3 = C.dim end
 
-  local want = S.fly or S.cruise or S.auto
+  local mine = saucer ~= nil and seat ~= nil and seat:IsDescendantOf(saucer)
+  local want = S.fly or S.cruise or S.auto or mine -- в своей тарелке всегда держим управление (парит)
   local pilotOk = seat ~= nil and (role == "pilot" or not S.pilotOnly)
 
   -- купол
@@ -806,6 +887,7 @@ unload = function()
   pcall(clearFlight)
   pcall(function() setSink(false) end)
   pcall(destroyDome)
+  pcall(function() if saucer then saucer:Destroy() end end)
   for _, w in ipairs(worlds) do if w.folder then pcall(function() w.folder:Destroy() end) end end
   pcall(function() fxFolder:Destroy() end)
   pcall(restoreLight)
